@@ -1094,7 +1094,8 @@ export const initialChartOfAccounts: AccountHead[] = [
   { id: 'ACC-502', code: '5002', name: 'Showroom Rent & Maintenance', category: 'Expense', subCategory: 'Operating Expense', currentBalance: 80000 },
   { id: 'ACC-503', code: '5003', name: 'Electricity & Genset Diesel Charges', category: 'Expense', subCategory: 'Operating Expense', currentBalance: 45000 },
   { id: 'ACC-504', code: '5004', name: 'Staff Salaries & Commissions', category: 'Expense', subCategory: 'Payroll Expense', currentBalance: 120000 },
-  { id: 'ACC-505', code: '5005', name: 'Delivery, Carriage & Transport Freight', category: 'Expense', subCategory: 'Logistics', currentBalance: 18000 }
+  { id: 'ACC-505', code: '5005', name: 'Delivery, Carriage & Transport Freight', category: 'Expense', subCategory: 'Logistics', currentBalance: 18000 },
+  { id: 'ACC-506', code: '5006', name: 'Showroom Daily & Petty Expenses (Chai, Bills, Fuel)', category: 'Expense', subCategory: 'Operating Expense', currentBalance: 0 }
 ];
 
 export const initialVouchers: Voucher[] = [

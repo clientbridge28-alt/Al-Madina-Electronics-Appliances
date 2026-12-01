@@ -115,6 +115,9 @@ export interface SerialUnit {
   customerName?: string;
   status: 'In Stock' | 'Reserved' | 'Sold' | 'Returned' | 'Damaged';
   warrantyMonths: number;
+  engineNumber?: string;
+  chassisNumber?: string;
+  registrationNumber?: string;
 }
 
 export interface Product {
@@ -142,6 +145,7 @@ export interface Product {
   damagedQuantity?: number;
   engineNumber?: string;
   chassisNumber?: string;
+  registrationNumber?: string;
   image?: string;
   description?: string;
   serials?: SerialUnit[];
@@ -192,6 +196,13 @@ export interface StockAdjustmentRecord {
   adjustedBy: string;
 }
 
+export interface PurchaseUnitDetail {
+  serialNumber?: string;
+  engineNumber?: string;
+  chassisNumber?: string;
+  registrationNumber?: string;
+}
+
 export interface PurchaseItem {
   productId: string;
   productName: string;
@@ -201,6 +212,7 @@ export interface PurchaseItem {
   purchasePrice: number;
   total: number;
   serialNumbers?: string[];
+  unitDetails?: PurchaseUnitDetail[];
 }
 
 export interface PurchaseInvoice {
@@ -208,6 +220,8 @@ export interface PurchaseInvoice {
   invoiceNumber: string;
   supplierId: string;
   supplierName: string;
+  supplierPhone?: string;
+  supplierAddress?: string;
   date: string;
   items: PurchaseItem[];
   subTotal: number;
@@ -242,7 +256,7 @@ export interface SalesInvoice {
   customerId: string;
   customerName: string;
   customerPhone: string;
-  saleType: 'Cash' | 'Credit' | 'Installment';
+  saleType: 'Cash' | 'Credit' | 'Wholesale' | 'Installment';
   date: string;
   items: SaleItem[];
   subTotal: number;
@@ -325,15 +339,18 @@ export interface InstallmentAccount {
   accountNumber: string;
   customerId: string;
   customerName: string;
+  customerFatherName?: string;
   customerPhone: string;
   customerCnic: string;
   customerAddress: string;
+  customerPhoto?: string;
   productId: string;
   productName: string;
   productModel: string;
   productSerial?: string;
   salesInvoiceNo: string;
   cashPrice: number;
+  installmentPrice?: number;
   downPayment: number;
   financedAmount: number;
   markupPercentage: number;
@@ -344,16 +361,20 @@ export interface InstallmentAccount {
   monthlyInstallment: number;
   startDate: string;
   firstDueDate: string;
-  guarantor1Name: string;
-  guarantor1Phone: string;
-  guarantor1Cnic: string;
-  guarantor1Relation: string;
+  guarantor1Name?: string;
+  guarantor1FatherName?: string;
+  guarantor1Phone?: string;
+  guarantor1Cnic?: string;
+  guarantor1Relation?: string;
+  guarantor1Address?: string;
   guarantor2Name?: string;
+  guarantor2FatherName?: string;
   guarantor2Phone?: string;
   guarantor2Cnic?: string;
   guarantor2Relation?: string;
   guarantor2Address?: string;
   locationSector?: string;
+  subArea?: string;
   mobile2?: string;
   profession?: string;
   referenceName?: string;

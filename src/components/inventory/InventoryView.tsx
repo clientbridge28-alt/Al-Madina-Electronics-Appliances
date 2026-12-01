@@ -75,6 +75,7 @@ export const InventoryView: React.FC = () => {
   const [newProdWarehouseId, setNewProdWarehouseId] = useState<string>(warehouses[0]?.id || 'WH-MAIN');
   const [newProdEngineNo, setNewProdEngineNo] = useState('');
   const [newProdChassisNo, setNewProdChassisNo] = useState('');
+  const [newProdRegNo, setNewProdRegNo] = useState('');
   const [newProdHasSerial, setNewProdHasSerial] = useState(true);
 
   // Stock Adjustment form
@@ -98,6 +99,9 @@ export const InventoryView: React.FC = () => {
 
   // Serial Unit Add form
   const [newSerialNo, setNewSerialNo] = useState('');
+  const [newSerialEngine, setNewSerialEngine] = useState('');
+  const [newSerialChassis, setNewSerialChassis] = useState('');
+  const [newSerialReg, setNewSerialReg] = useState('');
   const [newSerialCondition, setNewSerialCondition] = useState<'Brand New' | 'Display Unit' | 'Open Box'>('Brand New');
 
   const categories = useMemo(() => ['All', ...Array.from(new Set(products.map(p => p.category)))], [products]);
@@ -116,7 +120,15 @@ export const InventoryView: React.FC = () => {
         p.modelNumber.toLowerCase().includes(q) ||
         p.barcode.includes(q) ||
         (p.engineNumber || '').toLowerCase().includes(q) ||
-        (p.chassisNumber || '').toLowerCase().includes(q);
+        (p.chassisNumber || '').toLowerCase().includes(q) ||
+        (p.registrationNumber || '').toLowerCase().includes(q) ||
+        (p.serials || []).some(
+          s =>
+            s.serialNumber.toLowerCase().includes(q) ||
+            (s.engineNumber || '').toLowerCase().includes(q) ||
+            (s.chassisNumber || '').toLowerCase().includes(q) ||
+            (s.registrationNumber || '').toLowerCase().includes(q)
+        );
       return matchCat && matchBrand && matchLow && matchQuery;
     });
   }, [products, selectedCategory, selectedBrand, onlyLowStock, searchQuery]);
@@ -150,6 +162,7 @@ export const InventoryView: React.FC = () => {
     setNewProdWarehouseId(warehouses[0]?.id || 'WH-MAIN');
     setNewProdEngineNo('');
     setNewProdChassisNo('');
+    setNewProdRegNo('');
     setNewProdHasSerial(true);
     setShowAddModal(true);
   };
@@ -174,6 +187,7 @@ export const InventoryView: React.FC = () => {
     setNewProdWarehouseId(prod.warehouseId || warehouses[0]?.id || 'WH-MAIN');
     setNewProdEngineNo(prod.engineNumber || '');
     setNewProdChassisNo(prod.chassisNumber || '');
+    setNewProdRegNo(prod.registrationNumber || '');
     setNewProdHasSerial(prod.hasSerialTracking);
     setShowAddModal(true);
   };
@@ -205,6 +219,7 @@ export const InventoryView: React.FC = () => {
       warehouseName: chosenWh?.name || editingProduct?.warehouseName || 'Main Showroom',
       engineNumber: newProdEngineNo.trim() || undefined,
       chassisNumber: newProdChassisNo.trim() || undefined,
+      registrationNumber: newProdRegNo.trim() || undefined,
       hasSerialTracking: newProdHasSerial,
       serials: editingProduct?.serials || [],
     };
@@ -289,7 +304,7 @@ export const InventoryView: React.FC = () => {
 
   const handleAddSerial = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = newSerialNo.trim();
+    const trimmed = newSerialNo.trim() || newSerialEngine.trim() || newSerialChassis.trim();
     if (!selectedProduct || !trimmed) return;
 
     const existingSerial = (selectedProduct.serials || []).some(
@@ -309,6 +324,9 @@ export const InventoryView: React.FC = () => {
       purchaseDate: new Date().toISOString().split('T')[0],
       status: 'In Stock',
       warrantyMonths: selectedProduct.warrantyMonths,
+      ...(newSerialEngine.trim() ? { engineNumber: newSerialEngine.trim() } : {}),
+      ...(newSerialChassis.trim() ? { chassisNumber: newSerialChassis.trim() } : {}),
+      ...(newSerialReg.trim() ? { registrationNumber: newSerialReg.trim() } : {}),
     };
 
     const updatedSerials = [...(selectedProduct.serials || []), unit];
@@ -321,6 +339,9 @@ export const InventoryView: React.FC = () => {
     saveProduct(updatedProduct);
     setSelectedProduct(updatedProduct);
     setNewSerialNo('');
+    setNewSerialEngine('');
+    setNewSerialChassis('');
+    setNewSerialReg('');
   };
 
   const handleSyncToWooCommerce = async () => {
@@ -492,7 +513,7 @@ export const InventoryView: React.FC = () => {
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  placeholder="Search by name, SKU, model, barcode, engine/chassis..."
+                  placeholder="Search by name, SKU, model, barcode, engine/chassis/reg #..."
                   className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -972,14 +993,14 @@ export const InventoryView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-slate-700 font-medium mb-1">Engine Number (Optional)</label>
                   <input
                     type="text"
                     value={newProdEngineNo}
                     onChange={e => setNewProdEngineNo(e.target.value)}
-                    placeholder="For vehicles/generators"
+                    placeholder="e.g. ENG-70-9911"
                     className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
                   />
                 </div>
@@ -989,7 +1010,17 @@ export const InventoryView: React.FC = () => {
                     type="text"
                     value={newProdChassisNo}
                     onChange={e => setNewProdChassisNo(e.target.value)}
-                    placeholder="For vehicles/generators"
+                    placeholder="e.g. CHS-2026-441"
+                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-medium mb-1">Registration # / Gaari No</label>
+                  <input
+                    type="text"
+                    value={newProdRegNo}
+                    onChange={e => setNewProdRegNo(e.target.value)}
+                    placeholder="e.g. LEA-26-1042"
                     className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
                   />
                 </div>
@@ -1323,27 +1354,51 @@ export const InventoryView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleAddSerial} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex gap-2 items-center text-xs">
-              <input
-                type="text"
-                required
-                value={newSerialNo}
-                onChange={e => setNewSerialNo(e.target.value)}
-                placeholder="Enter Serial Number or IMEI..."
-                className="flex-1 rounded-lg border border-slate-200 bg-white p-2 font-mono text-xs"
-              />
-              <select
-                value={newSerialCondition}
-                onChange={e => setNewSerialCondition(e.target.value as any)}
-                className="rounded-lg border border-slate-200 bg-white p-2 text-xs"
-              >
-                <option value="Brand New">Brand New</option>
-                <option value="Display Unit">Display Unit</option>
-                <option value="Open Box">Open Box</option>
-              </select>
-              <button type="submit" className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-2 shrink-0">
-                Add Unit
-              </button>
+            <form onSubmit={handleAddSerial} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={newSerialNo}
+                  onChange={e => setNewSerialNo(e.target.value)}
+                  placeholder="Serial Number / IMEI *"
+                  className="rounded-lg border border-slate-200 bg-white p-2 font-mono text-xs"
+                />
+                <select
+                  value={newSerialCondition}
+                  onChange={e => setNewSerialCondition(e.target.value as any)}
+                  className="rounded-lg border border-slate-200 bg-white p-2 text-xs"
+                >
+                  <option value="Brand New">Brand New</option>
+                  <option value="Display Unit">Display Unit</option>
+                  <option value="Open Box">Open Box</option>
+                </select>
+                <button type="submit" className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-2">
+                  + Add Unit
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={newSerialEngine}
+                  onChange={e => setNewSerialEngine(e.target.value)}
+                  placeholder="Engine # (Optional)"
+                  className="rounded-lg border border-slate-200 bg-white p-2 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={newSerialChassis}
+                  onChange={e => setNewSerialChassis(e.target.value)}
+                  placeholder="Chassis # (Optional)"
+                  className="rounded-lg border border-slate-200 bg-white p-2 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={newSerialReg}
+                  onChange={e => setNewSerialReg(e.target.value)}
+                  placeholder="Reg # / Gaari No (Optional)"
+                  className="rounded-lg border border-slate-200 bg-white p-2 font-mono text-xs"
+                />
+              </div>
             </form>
 
             <div className="space-y-2">
@@ -1358,6 +1413,15 @@ export const InventoryView: React.FC = () => {
                     <div key={s.serialNumber} className="p-3 flex items-center justify-between hover:bg-slate-50/50">
                       <div>
                         <span className="font-mono font-bold text-blue-700 text-sm">{s.serialNumber}</span>
+                        {(s.engineNumber || s.chassisNumber || s.registrationNumber) && (
+                          <p className="text-[11px] font-mono text-indigo-700 mt-0.5">
+                            {s.engineNumber ? `Eng: ${s.engineNumber}` : ''}
+                            {s.engineNumber && s.chassisNumber ? ' • ' : ''}
+                            {s.chassisNumber ? `Chs: ${s.chassisNumber}` : ''}
+                            {(s.engineNumber || s.chassisNumber) && s.registrationNumber ? ' • ' : ''}
+                            {s.registrationNumber ? `Reg: ${s.registrationNumber}` : ''}
+                          </p>
+                        )}
                         <p className="text-[11px] text-slate-400">
                           Condition: {s.condition} • Cost: ₨ {s.purchaseCost?.toLocaleString()} • Warranty: {s.warrantyMonths}m
                         </p>

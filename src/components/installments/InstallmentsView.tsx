@@ -1,10 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Plus, Search, CheckCircle, Clock, X, Edit3, AlertCircle,
-  CalendarClock, MessageSquare, Handshake, Send, Loader2
+  CalendarClock, MessageSquare, Handshake, Send, Loader2, Camera, UserPlus, Trash2
 } from 'lucide-react';
 import {
   getInstallmentAccounts,
+  getUnpaidOverdueMonthsCount,
   createInstallmentAccount,
   receiveInstallmentPayment,
   closeInstallmentAccountEarly,
@@ -14,15 +15,45 @@ import {
   saveInstallmentCommitment,
   updateCommitmentStatus,
   getCustomers,
+  saveCustomer,
   getProducts,
   getEmployees,
   getSettings,
   subscribeToDatabase,
 } from '../../services/storage';
-import { InstallmentAccount, InstallmentCommitment, InstallmentScheduleItem } from '../../types/erp';
+import { Customer, InstallmentAccount, InstallmentCommitment, InstallmentScheduleItem } from '../../types/erp';
 import { Badge } from '../common/Badge';
 import { authorizedApiFetch } from '../../services/firebase';
 import { useAuth } from '../../context/AuthContext';
+
+async function compressPhotoToDataUrl(file: File, maxDim = 480, quality = 0.65): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file selected.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas compression unavailable in this browser.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export const InstallmentsView: React.FC = () => {
   const { can } = useAuth();
@@ -40,10 +71,13 @@ export const InstallmentsView: React.FC = () => {
   const [dueFilter, setDueFilter] = useState<'all' | 'overdue' | 'today' | 'week'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Overdue' | 'Completed' | 'Closed Early'>('All');
+  const [minOverdueMonths, setMinOverdueMonths] = useState<number>(0);
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string>('');
 
   // Modals
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showQuickCustomerModal, setShowQuickCustomerModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -52,24 +86,39 @@ export const InstallmentsView: React.FC = () => {
   const [showSmsModal, setShowSmsModal] = useState(false);
   const [selectedAccount, setSelectedAccount] = useState<InstallmentAccount | null>(null);
 
+  // Quick New Customer inline modal state
+  const [qcName, setQcName] = useState('');
+  const [qcFatherName, setQcFatherName] = useState('');
+  const [qcPhone, setQcPhone] = useState('');
+  const [qcCnic, setQcCnic] = useState('');
+  const [qcAddress, setQcAddress] = useState('');
+  const [qcSector, setQcSector] = useState('');
+
   // Early Closure & Edit state
   const [settlementAmount, setSettlementAmount] = useState<number>(0);
   const [settlementMethod, setSettlementMethod] = useState<'Cash' | 'Bank' | 'Cheque'>('Cash');
   const [settlementNotes, setSettlementNotes] = useState('');
+  const [editCustomerFatherName, setEditCustomerFatherName] = useState('');
   const [editGuarantorName, setEditGuarantorName] = useState('');
+  const [editGuarantorFatherName, setEditGuarantorFatherName] = useState('');
   const [editGuarantorPhone, setEditGuarantorPhone] = useState('');
   const [editGuarantorCnic, setEditGuarantorCnic] = useState('');
   const [editGuarantorRel, setEditGuarantorRel] = useState('');
+  const [editGuarantorAddress, setEditGuarantorAddress] = useState('');
   const [editGuarantor2Name, setEditGuarantor2Name] = useState('');
+  const [editGuarantor2FatherName, setEditGuarantor2FatherName] = useState('');
   const [editGuarantor2Phone, setEditGuarantor2Phone] = useState('');
   const [editGuarantor2Cnic, setEditGuarantor2Cnic] = useState('');
   const [editGuarantor2Rel, setEditGuarantor2Rel] = useState('');
+  const [editGuarantor2Address, setEditGuarantor2Address] = useState('');
   const [editLocationSector, setEditLocationSector] = useState('');
+  const [editSubArea, setEditSubArea] = useState('');
   const [editMobile2, setEditMobile2] = useState('');
   const [editProfession, setEditProfession] = useState('');
   const [editReferenceName, setEditReferenceName] = useState('');
   const [editOfficerName, setEditOfficerName] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editCustomerPhoto, setEditCustomerPhoto] = useState('');
 
   // Reschedule state
   const [rescheduleTenure, setRescheduleTenure] = useState<number>(6);
@@ -88,11 +137,17 @@ export const InstallmentsView: React.FC = () => {
   const [smsError, setSmsError] = useState('');
 
   // New Installment form
+  const [accountNumberInput, setAccountNumberInput] = useState(
+    () => `INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`
+  );
   const [customerId, setCustomerId] = useState(customers[0]?.id || '');
+  const [customerFatherName, setCustomerFatherName] = useState(customers[0]?.fatherName || '');
+  const [customerPhoto, setCustomerPhoto] = useState('');
   const [productId, setProductId] = useState(products[0]?.id || '');
   const [selectedSerial, setSelectedSerial] = useState('');
   const [slipNo, setSlipNo] = useState('');
   const [locationSector, setLocationSector] = useState('');
+  const [subArea, setSubArea] = useState('');
   const [mobile2, setMobile2] = useState('');
   const [profession, setProfession] = useState('');
   const [referenceName, setReferenceName] = useState('');
@@ -102,20 +157,30 @@ export const InstallmentsView: React.FC = () => {
   const [durationMonths, setDurationMonths] = useState(12);
   const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [guarantor1Name, setGuarantor1Name] = useState('');
+  const [guarantor1FatherName, setGuarantor1FatherName] = useState('');
   const [guarantor1Phone, setGuarantor1Phone] = useState('');
   const [guarantor1Cnic, setGuarantor1Cnic] = useState('');
   const [guarantor1Rel, setGuarantor1Rel] = useState('');
+  const [guarantor1Address, setGuarantor1Address] = useState('');
   const [guarantor2Name, setGuarantor2Name] = useState('');
+  const [guarantor2FatherName, setGuarantor2FatherName] = useState('');
   const [guarantor2Phone, setGuarantor2Phone] = useState('');
   const [guarantor2Cnic, setGuarantor2Cnic] = useState('');
   const [guarantor2Rel, setGuarantor2Rel] = useState('');
+  const [guarantor2Address, setGuarantor2Address] = useState('');
   const [recoveryOfficerId, setRecoveryOfficerId] = useState(employees[3]?.id || employees[0]?.id || '');
+
+  const selectedCustomerObj = useMemo(
+    () => customers.find(c => c.id === customerId),
+    [customers, customerId]
+  );
 
   useEffect(() => {
     if (!customerId && customers.length > 0) {
       setCustomerId(customers[0].id);
+      setCustomerFatherName(customers[0].fatherName || '');
     }
-  }, [customers.length, customerId]);
+  }, [customers, customerId]);
 
   useEffect(() => {
     if (!productId && products.length > 0) {
@@ -126,13 +191,13 @@ export const InstallmentsView: React.FC = () => {
       const firstSerial = first.serials?.find(s => s.status === 'In Stock')?.serialNumber || '';
       setSelectedSerial(firstSerial);
     }
-  }, [products.length, productId]);
+  }, [products, productId]);
 
   useEffect(() => {
     if (!recoveryOfficerId && employees.length > 0) {
       setRecoveryOfficerId(employees[3]?.id || employees[0].id);
     }
-  }, [employees.length, recoveryOfficerId]);
+  }, [employees, recoveryOfficerId]);
 
   // Payment form
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
@@ -143,8 +208,14 @@ export const InstallmentsView: React.FC = () => {
   const financedAmount = Math.max(0, cashPrice - downPayment);
   const markupAmount = Math.round((financedAmount * markupPercent) / 100);
   const totalFinancedPayable = financedAmount + markupAmount;
-  const monthlyInstallment = Math.round(totalFinancedPayable / durationMonths);
+  const monthlyInstallment = Math.round(totalFinancedPayable / Math.max(1, durationMonths));
   const totalPayableWithDown = totalFinancedPayable + downPayment;
+
+  const handleCustomerChange = (cId: string) => {
+    setCustomerId(cId);
+    const cust = customers.find(c => c.id === cId);
+    setCustomerFatherName(cust?.fatherName || '');
+  };
 
   const handleProductChange = (pId: string) => {
     setProductId(pId);
@@ -157,22 +228,89 @@ export const InstallmentsView: React.FC = () => {
     }
   };
 
+  const handlePhotoFileSelect = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    setter: (dataUrl: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setModalError('');
+    try {
+      const compressed = await compressPhotoToDataUrl(file);
+      if (compressed.length > 170000) {
+        setModalError('Photo still too large after compression. Please choose a smaller photo.');
+        return;
+      }
+      setter(compressed);
+    } catch (err: any) {
+      setModalError(err?.message || 'Failed to process photo.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleQuickCreateCustomer = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qcName.trim() || !qcPhone.trim()) {
+      setModalError('Customer Name and Phone are required.');
+      return;
+    }
+    const newId = `CUST-${Date.now().toString().slice(-5)}`;
+    const newCust: Customer = {
+      id: newId,
+      name: qcName.trim(),
+      fatherName: qcFatherName.trim() || undefined,
+      phone: qcPhone.trim(),
+      whatsapp: qcPhone.trim(),
+      cnic: qcCnic.trim() || '00000-0000000-0',
+      address: qcAddress.trim() || qcSector.trim() || 'Showroom Walk-in',
+      city: settings.city || 'Karachi',
+      openingBalance: 0,
+      currentBalance: 0,
+      creditLimit: 500000,
+      customerType: 'Installment',
+      createdAt: new Date().toISOString().split('T')[0],
+    };
+    saveCustomer(newCust);
+    setCustomerId(newId);
+    setCustomerFatherName(newCust.fatherName || '');
+    if (qcSector.trim() && !locationSector.trim()) {
+      setLocationSector(qcSector.trim());
+    }
+    setQcName('');
+    setQcFatherName('');
+    setQcPhone('');
+    setQcCnic('');
+    setQcAddress('');
+    setQcSector('');
+    setShowQuickCustomerModal(false);
+    setModalError('');
+  };
+
+  const todayIso = new Date().toISOString().split('T')[0];
+
   const filteredAccounts = useMemo(() => {
     return installments.filter(a => {
       const matchStatus = statusFilter === 'All' || a.status === statusFilter;
-      const q = searchQuery.toLowerCase();
+      const unpaidMonths = getUnpaidOverdueMonthsCount(a, todayIso);
+      const matchMonths = minOverdueMonths <= 0 || unpaidMonths >= minOverdueMonths;
+      const q = searchQuery.toLowerCase().trim();
       const matchQuery =
         !q ||
         a.accountNumber.toLowerCase().includes(q) ||
         a.customerName.toLowerCase().includes(q) ||
+        (a.customerFatherName || '').toLowerCase().includes(q) ||
         a.customerPhone.includes(q) ||
         a.customerCnic.includes(q) ||
         a.productName.toLowerCase().includes(q) ||
         (a.locationSector || '').toLowerCase().includes(q) ||
-        (a.slipNo || '').toLowerCase().includes(q);
-      return matchStatus && matchQuery;
+        (a.subArea || '').toLowerCase().includes(q) ||
+        (a.slipNo || '').toLowerCase().includes(q) ||
+        (a.guarantor1Name || '').toLowerCase().includes(q) ||
+        (a.guarantor2Name || '').toLowerCase().includes(q);
+      return matchStatus && matchMonths && matchQuery;
     });
-  }, [installments, statusFilter, searchQuery]);
+  }, [installments, statusFilter, minOverdueMonths, searchQuery, todayIso]);
 
   const totalFinancedPortfolio = useMemo(
     () => installments.reduce((sum, a) => sum + a.totalPayableWithDown, 0),
@@ -193,21 +331,28 @@ export const InstallmentsView: React.FC = () => {
 
   const handleCreateAccount = (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError('');
     const cust = customers.find(c => c.id === customerId);
     const prod = products.find(p => p.id === productId);
-    const recOfficer = employees.find(e => e.id === recoveryOfficerId);
+    const recOfficer = employees.find(emp => emp.id === recoveryOfficerId);
 
     if (!cust || !prod) {
-      setNotice({ type: 'error', text: 'Please select or create a valid customer and product first.' });
+      const msg = 'Please select or create a valid customer and product first.';
+      setModalError(msg);
+      setNotice({ type: 'error', text: msg });
       return;
     }
 
-    const accountNo = `INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
-    const scheduleItems: InstallmentScheduleItem[] = [];
-    const monthlyPrincipal = Math.round(financedAmount / durationMonths);
-    const monthlyMarkup = Math.round(markupAmount / durationMonths);
+    const accountNo = (
+      accountNumberInput.trim() || `INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`
+    ).slice(0, 64);
 
-    for (let i = 1; i <= durationMonths; i++) {
+    const scheduleItems: InstallmentScheduleItem[] = [];
+    const safeMonths = Math.max(1, Math.min(60, Math.round(durationMonths || 12)));
+    const monthlyPrincipal = Math.round(financedAmount / safeMonths);
+    const monthlyMarkup = Math.round(markupAmount / safeMonths);
+
+    for (let i = 1; i <= safeMonths; i++) {
       const due = new Date(startDate);
       due.setMonth(due.getMonth() + i);
       const dueStr = due.toISOString().split('T')[0];
@@ -224,52 +369,66 @@ export const InstallmentsView: React.FC = () => {
       });
     }
 
-    createInstallmentAccount({
-      accountNumber: accountNo,
-      slipNo: slipNo.trim() || undefined,
-      customerId: cust.id,
-      customerName: cust.name,
-      customerPhone: cust.phone,
-      mobile2: mobile2.trim() || undefined,
-      customerCnic: cust.cnic,
-      customerAddress: cust.address,
-      locationSector: locationSector.trim() || undefined,
-      profession: profession.trim() || undefined,
-      referenceName: referenceName.trim() || undefined,
-      productId: prod.id,
-      productName: prod.name,
-      productModel: prod.modelNumber,
-      productSerial: selectedSerial || undefined,
-      salesInvoiceNo: `INV-${Date.now().toString().slice(-4)}`,
-      cashPrice,
-      downPayment,
-      financedAmount,
-      markupPercentage: markupPercent,
-      markupAmount,
-      totalFinancedPayable,
-      totalPayableWithDown,
-      durationMonths,
-      monthlyInstallment,
-      startDate,
-      firstDueDate: scheduleItems[0]?.dueDate || startDate,
-      guarantor1Name,
-      guarantor1Phone,
-      guarantor1Cnic,
-      guarantor1Relation: guarantor1Rel,
-      guarantor2Name: guarantor2Name.trim() || undefined,
-      guarantor2Phone: guarantor2Phone.trim() || undefined,
-      guarantor2Cnic: guarantor2Cnic.trim() || undefined,
-      guarantor2Relation: guarantor2Rel.trim() || undefined,
-      recoveryOfficerId: recOfficer?.id || 'EMP-04',
-      recoveryOfficerName: recOfficer?.name || 'Shahid Mehmood',
-      schedule: scheduleItems,
-    });
+    try {
+      createInstallmentAccount({
+        accountNumber: accountNo,
+        slipNo: slipNo.trim() || undefined,
+        customerId: cust.id,
+        customerName: cust.name,
+        customerFatherName: customerFatherName.trim() || cust.fatherName || undefined,
+        customerPhone: cust.phone,
+        mobile2: mobile2.trim() || undefined,
+        customerCnic: cust.cnic,
+        customerAddress: cust.address,
+        customerPhoto: customerPhoto || undefined,
+        locationSector: locationSector.trim() || undefined,
+        subArea: subArea.trim() || undefined,
+        profession: profession.trim() || undefined,
+        referenceName: referenceName.trim() || undefined,
+        productId: prod.id,
+        productName: prod.name,
+        productModel: prod.modelNumber,
+        productSerial: selectedSerial || undefined,
+        salesInvoiceNo: `INV-${Date.now().toString().slice(-4)}`,
+        cashPrice,
+        installmentPrice: totalPayableWithDown,
+        downPayment,
+        financedAmount,
+        markupPercentage: markupPercent,
+        markupAmount,
+        totalFinancedPayable,
+        totalPayableWithDown,
+        durationMonths: safeMonths,
+        monthlyInstallment,
+        startDate,
+        firstDueDate: scheduleItems[0]?.dueDate || startDate,
+        guarantor1Name: guarantor1Name.trim() || undefined,
+        guarantor1FatherName: guarantor1FatherName.trim() || undefined,
+        guarantor1Phone: guarantor1Phone.trim() || undefined,
+        guarantor1Cnic: guarantor1Cnic.trim() || undefined,
+        guarantor1Relation: guarantor1Rel.trim() || undefined,
+        guarantor1Address: guarantor1Address.trim() || undefined,
+        guarantor2Name: guarantor2Name.trim() || undefined,
+        guarantor2FatherName: guarantor2FatherName.trim() || undefined,
+        guarantor2Phone: guarantor2Phone.trim() || undefined,
+        guarantor2Cnic: guarantor2Cnic.trim() || undefined,
+        guarantor2Relation: guarantor2Rel.trim() || undefined,
+        guarantor2Address: guarantor2Address.trim() || undefined,
+        recoveryOfficerId: recOfficer?.id || 'EMP-04',
+        recoveryOfficerName: recOfficer?.name || 'Shahid Mehmood',
+        schedule: scheduleItems,
+      });
 
-    setShowNewModal(false);
-    setNotice({
-      type: 'success',
-      text: `Installment Account #${accountNo} created with ${durationMonths}-month schedule.`,
-    });
+      setShowNewModal(false);
+      setCustomerPhoto('');
+      setAccountNumberInput(`INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`);
+      setNotice({
+        type: 'success',
+        text: `Installment Account #${accountNo} created with ${safeMonths}-month schedule.`,
+      });
+    } catch (err: any) {
+      setModalError(err?.message || 'Unable to save installment plan.');
+    }
   };
 
   const handlePaymentSubmit = (e: React.FormEvent) => {
@@ -310,15 +469,22 @@ export const InstallmentsView: React.FC = () => {
     e.preventDefault();
     if (!selectedAccount) return;
     updateInstallmentAccountDetails(selectedAccount.id, {
-      guarantor1Name: editGuarantorName,
-      guarantor1Phone: editGuarantorPhone,
-      guarantor1Cnic: editGuarantorCnic,
-      guarantor1Relation: editGuarantorRel,
-      guarantor2Name: editGuarantor2Name.trim() || undefined,
-      guarantor2Phone: editGuarantor2Phone.trim() || undefined,
-      guarantor2Cnic: editGuarantor2Cnic.trim() || undefined,
-      guarantor2Relation: editGuarantor2Rel.trim() || undefined,
+      customerFatherName: editCustomerFatherName.trim() || undefined,
+      customerPhoto: editCustomerPhoto || undefined,
+      guarantor1Name: editGuarantorName.trim() || '',
+      guarantor1FatherName: editGuarantorFatherName.trim() || '',
+      guarantor1Phone: editGuarantorPhone.trim() || '',
+      guarantor1Cnic: editGuarantorCnic.trim() || '',
+      guarantor1Relation: editGuarantorRel.trim() || '',
+      guarantor1Address: editGuarantorAddress.trim() || '',
+      guarantor2Name: editGuarantor2Name.trim() || '',
+      guarantor2FatherName: editGuarantor2FatherName.trim() || '',
+      guarantor2Phone: editGuarantor2Phone.trim() || '',
+      guarantor2Cnic: editGuarantor2Cnic.trim() || '',
+      guarantor2Relation: editGuarantor2Rel.trim() || '',
+      guarantor2Address: editGuarantor2Address.trim() || '',
       locationSector: editLocationSector.trim() || undefined,
+      subArea: editSubArea.trim() || undefined,
       mobile2: editMobile2.trim() || undefined,
       profession: editProfession.trim() || undefined,
       referenceName: editReferenceName.trim() || undefined,
@@ -329,7 +495,7 @@ export const InstallmentsView: React.FC = () => {
     setSelectedAccount(null);
     setNotice({
       type: 'success',
-      text: `Updated guarantor, sector & recovery details for #${selectedAccount.accountNumber}.`,
+      text: `Updated guarantor, area/sub-area & recovery details for #${selectedAccount.accountNumber}.`,
     });
   };
 
@@ -526,7 +692,11 @@ export const InstallmentsView: React.FC = () => {
           )}
 
           <button
-            onClick={() => setShowNewModal(true)}
+            onClick={() => {
+              setModalError('');
+              setAccountNumberInput(`INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`);
+              setShowNewModal(true);
+            }}
             className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2 text-xs font-bold text-white shadow-sm transition whitespace-nowrap shrink-0"
           >
             <Plus className="h-4 w-4" />
@@ -752,31 +922,69 @@ export const InstallmentsView: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* Filter Tabs & Search */}
-          <div className="rounded-2xl bg-white p-4 border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-semibold text-slate-600">
-              {(['All', 'Active', 'Overdue', 'Completed', 'Closed Early'] as const).map(tab => (
-                <button
-                  key={tab}
-                  onClick={() => setStatusFilter(tab)}
-                  className={`px-3 py-1.5 rounded-xl transition whitespace-nowrap shrink-0 ${
-                    statusFilter === tab ? 'bg-blue-600 text-white shadow-2xs' : 'bg-slate-100 hover:bg-slate-200'
-                  }`}
-                >
-                  {tab} ({tab === 'All' ? installments.length : installments.filter(a => a.status === tab).length})
-                </button>
-              ))}
+          {/* Filter Tabs, Unpaid N-Months Filter & Search */}
+          <div className="rounded-2xl bg-white p-4 border border-slate-200 shadow-2xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-semibold text-slate-600">
+                {(['All', 'Active', 'Overdue', 'Completed', 'Closed Early'] as const).map(tab => (
+                  <button
+                    key={tab}
+                    onClick={() => setStatusFilter(tab)}
+                    className={`px-3 py-1.5 rounded-xl transition whitespace-nowrap shrink-0 ${
+                      statusFilter === tab ? 'bg-blue-600 text-white shadow-2xs' : 'bg-slate-100 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tab} ({tab === 'All' ? installments.length : installments.filter(a => a.status === tab).length})
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1 sm:max-w-xs">
+                <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="Search account #, slip, sector, block (4B), CNIC..."
+                  className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-1.5 text-xs focus:outline-none focus:border-blue-600"
+                />
+              </div>
             </div>
 
-            <div className="relative flex-1 sm:max-w-xs">
-              <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Search account #, slip, sector, CNIC..."
-                className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-1.5 text-xs focus:outline-none focus:border-blue-600"
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-500 uppercase tracking-wider mr-1">
+                  Unpaid / Defaulter Filter:
+                </span>
+                {[0, 1, 2, 3, 4, 6, 8].map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMinOverdueMonths(m)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                      minOverdueMonths === m
+                        ? m === 0
+                          ? 'bg-slate-800 text-white'
+                          : 'bg-rose-600 text-white shadow-2xs'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {m === 0 ? 'All Months' : `${m}+ Mo${m > 1 ? 's' : ''}`}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label className="text-slate-500 font-semibold">Custom Min Unpaid Mos:</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={minOverdueMonths || ''}
+                  placeholder="0"
+                  onChange={e => setMinOverdueMonths(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-16 rounded-lg border border-slate-200 px-2 py-1 font-mono font-bold text-slate-800"
+                />
+              </div>
             </div>
           </div>
 
@@ -787,8 +995,8 @@ export const InstallmentsView: React.FC = () => {
                 <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[10px]">
                   <tr>
                     <th className="py-3 px-4">Account # / Slip</th>
-                    <th className="py-3 px-4">Customer & Sector</th>
-                    <th className="py-3 px-4">Financed Product</th>
+                    <th className="py-3 px-4">Customer, Area & Sub-Area</th>
+                    <th className="py-3 px-4">Product & Guarantors</th>
                     <th className="py-3 px-4 text-right">Monthly Due</th>
                     <th className="py-3 px-4 text-right">Received</th>
                     <th className="py-3 px-4 text-right">Balance</th>
@@ -797,22 +1005,43 @@ export const InstallmentsView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredAccounts.map(a => (
+                  {filteredAccounts.map(a => {
+                    const unpaidMos = getUnpaidOverdueMonthsCount(a, todayIso);
+                    return (
                     <tr key={a.id} className="hover:bg-slate-50/60 transition">
                       <td className="py-3.5 px-4 font-mono font-bold text-blue-700">
                         <div>{a.accountNumber}</div>
                         {a.slipNo && <div className="text-[10px] text-slate-400">Slip: {a.slipNo}</div>}
                       </td>
                       <td className="py-3.5 px-4">
-                        <p className="font-bold text-slate-900">{a.customerName}</p>
-                        <p className="text-[11px] text-slate-400">
-                          {a.customerPhone} • {a.locationSector || a.customerCnic}
-                        </p>
+                        <div className="flex items-center gap-2">
+                          {a.customerPhoto && (
+                            <img
+                              src={a.customerPhoto}
+                              alt={a.customerName}
+                              className="h-8 w-8 rounded-lg object-cover border border-slate-200 shrink-0"
+                            />
+                          )}
+                          <div>
+                            <p className="font-bold text-slate-900">
+                              {a.customerName}
+                              {a.customerFatherName ? (
+                                <span className="font-normal text-slate-500"> s/o {a.customerFatherName}</span>
+                              ) : null}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              {a.customerPhone}
+                              {(a.locationSector || a.subArea)
+                                ? ` • ${[a.locationSector, a.subArea].filter(Boolean).join(' / ')}`
+                                : ` • ${a.customerCnic}`}
+                            </p>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <p className="font-semibold text-slate-800">{a.productName}</p>
                         <p className="text-[11px] text-slate-400 font-mono">
-                          G1: {a.guarantor1Name}
+                          {a.guarantor1Name ? `G1: ${a.guarantor1Name}` : 'G1: —'}
                           {a.guarantor2Name ? ` • G2: ${a.guarantor2Name}` : ''}
                         </p>
                       </td>
@@ -825,13 +1054,24 @@ export const InstallmentsView: React.FC = () => {
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-rose-700">
                         ₨ {a.remainingBalance.toLocaleString()}
                       </td>
-                      <td className="py-3.5 px-4 text-center">
+                      <td className="py-3.5 px-4 text-center space-y-1">
                         <Badge
                           variant={a.status === 'Completed' ? 'success' : a.status === 'Overdue' ? 'danger' : 'info'}
                           size="sm"
                         >
                           {a.status}
                         </Badge>
+                        {unpaidMos > 0 && (
+                          <div
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md inline-block ${
+                              unpaidMos >= 2
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {unpaidMos} Mo{unpaidMos > 1 ? 's' : ''} Unpaid
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1 flex-wrap">
@@ -898,15 +1138,22 @@ export const InstallmentsView: React.FC = () => {
                           <button
                             onClick={() => {
                               setSelectedAccount(a);
+                              setEditCustomerFatherName(a.customerFatherName || '');
+                              setEditCustomerPhoto(a.customerPhoto || '');
                               setEditGuarantorName(a.guarantor1Name || '');
+                              setEditGuarantorFatherName(a.guarantor1FatherName || '');
                               setEditGuarantorPhone(a.guarantor1Phone || '');
                               setEditGuarantorCnic(a.guarantor1Cnic || '');
                               setEditGuarantorRel(a.guarantor1Relation || '');
+                              setEditGuarantorAddress(a.guarantor1Address || '');
                               setEditGuarantor2Name(a.guarantor2Name || '');
+                              setEditGuarantor2FatherName(a.guarantor2FatherName || '');
                               setEditGuarantor2Phone(a.guarantor2Phone || '');
                               setEditGuarantor2Cnic(a.guarantor2Cnic || '');
                               setEditGuarantor2Rel(a.guarantor2Relation || '');
+                              setEditGuarantor2Address(a.guarantor2Address || '');
                               setEditLocationSector(a.locationSector || '');
+                              setEditSubArea(a.subArea || '');
                               setEditMobile2(a.mobile2 || '');
                               setEditProfession(a.profession || '');
                               setEditReferenceName(a.referenceName || '');
@@ -928,7 +1175,15 @@ export const InstallmentsView: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
+                  {filteredAccounts.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-slate-400">
+                        No installment accounts match the current status, unpaid-months, or area filter.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -939,24 +1194,56 @@ export const InstallmentsView: React.FC = () => {
       {/* New Installment Plan Modal */}
       {showNewModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-4xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div>
-                <h3 className="text-base font-bold text-slate-900">New Electronics Installment Plan</h3>
-                <p className="text-xs text-slate-400">Markup calculation, sector profile & dual-guarantor verification</p>
+                <h3 className="text-base font-bold text-slate-900">New Electronics / Bike Installment Plan</h3>
+                <p className="text-xs text-slate-400">Custom Account #, Sub-Area, Photo Form & Dual Optional Guarantors (Zamin)</p>
               </div>
               <button onClick={() => setShowNewModal(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
+            {modalError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center justify-between">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+                <button onClick={() => setModalError('')} className="text-rose-500 hover:text-rose-700">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
             <form onSubmit={handleCreateAccount} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Customer Profile *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">Account # (Editable)</label>
+                  <input
+                    type="text"
+                    value={accountNumberInput}
+                    onChange={e => setAccountNumberInput(e.target.value)}
+                    placeholder="e.g. 4B-102 or INST-2026-001"
+                    className="w-full rounded-xl border border-slate-200 bg-white p-2.5 font-mono font-bold text-blue-700"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-700 font-semibold">Customer Profile *</label>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickCustomerModal(true)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:text-blue-700"
+                    >
+                      <UserPlus className="h-3 w-3" />
+                      <span>+ Quick Customer</span>
+                    </button>
+                  </div>
                   <select
                     value={customerId}
-                    onChange={e => setCustomerId(e.target.value)}
+                    onChange={e => handleCustomerChange(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
                   >
                     <option value="">{customers.length === 0 ? 'No customers found' : 'Select Customer...'}</option>
@@ -968,7 +1255,7 @@ export const InstallmentsView: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Financed Appliance *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">Financed Appliance / Vehicle *</label>
                   <select
                     value={productId}
                     onChange={e => handleProductChange(e.target.value)}
@@ -999,7 +1286,59 @@ export const InstallmentsView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {selectedCustomerObj && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 items-center">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">
+                      Customer Father Name (Waldiyat)
+                    </label>
+                    <input
+                      type="text"
+                      value={customerFatherName}
+                      onChange={e => setCustomerFatherName(e.target.value)}
+                      placeholder="S/O / Father Name"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    <span className="font-bold text-slate-700">CNIC:</span> {selectedCustomerObj.cnic || '—'}
+                    <br />
+                    <span className="font-bold text-slate-700">Address:</span> {selectedCustomerObj.address || '—'}
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    {customerPhoto ? (
+                      <div className="flex items-center gap-2">
+                        <img
+                          src={customerPhoto}
+                          alt="Customer Form"
+                          className="h-11 w-11 rounded-lg object-cover border border-slate-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setCustomerPhoto('')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-blue-300 bg-blue-50/70 text-blue-700 font-bold cursor-pointer hover:bg-blue-100/70">
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>Upload Customer / Form Photo</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={e => handlePhotoFileSelect(e, setCustomerPhoto)}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
                 <input
                   type="text"
                   placeholder="Slip / File #"
@@ -1012,6 +1351,13 @@ export const InstallmentsView: React.FC = () => {
                   placeholder="Area / Sector"
                   value={locationSector}
                   onChange={e => setLocationSector(e.target.value)}
+                  className="rounded-xl border border-slate-200 p-2"
+                />
+                <input
+                  type="text"
+                  placeholder="Sub-Area / Block (4B, 4A)"
+                  value={subArea}
+                  onChange={e => setSubArea(e.target.value)}
                   className="rounded-xl border border-slate-200 p-2"
                 />
                 <input
@@ -1039,7 +1385,9 @@ export const InstallmentsView: React.FC = () => {
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 font-mono">
                 <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">Cash Price</label>
+                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">
+                    Cash Price (Original)
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1049,7 +1397,9 @@ export const InstallmentsView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">Down Payment</label>
+                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">
+                    Down Payment (Advance)
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1069,7 +1419,7 @@ export const InstallmentsView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">Months</label>
+                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">Duration (Months)</label>
                   <select
                     value={durationMonths}
                     onChange={e => setDurationMonths(Number(e.target.value))}
@@ -1081,6 +1431,7 @@ export const InstallmentsView: React.FC = () => {
                     <option value={12}>12 Months</option>
                     <option value={18}>18 Months</option>
                     <option value={24}>24 Months</option>
+                    <option value={36}>36 Months</option>
                   </select>
                 </div>
                 <div>
@@ -1097,87 +1448,118 @@ export const InstallmentsView: React.FC = () => {
               <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-blue-900">
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 block">
-                    Calculated Monthly Due
+                    Monthly Installment (Qist)
                   </span>
                   <span className="text-xl font-black font-mono">₨ {monthlyInstallment.toLocaleString()} / Month</span>
                 </div>
                 <div className="text-right text-xs font-mono space-y-0.5">
                   <p>Financed Principal: ₨ {financedAmount.toLocaleString()}</p>
                   <p>Markup Profit: ₨ {markupAmount.toLocaleString()} ({markupPercent}%)</p>
-                  <p className="font-bold text-slate-900 font-sans">Total Plan: ₨ {totalPayableWithDown.toLocaleString()}</p>
+                  <p className="font-bold text-slate-900 font-sans">
+                    Total Installment Price (with Advance): ₨ {totalPayableWithDown.toLocaleString()}
+                  </p>
                 </div>
               </div>
 
-              <div className="border border-slate-200 rounded-xl p-3.5 space-y-2">
-                <span className="text-xs font-bold text-slate-800 uppercase tracking-wider block">
-                  1st Guarantor / Zamin (Required)
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Full Name *"
-                    value={guarantor1Name}
-                    onChange={e => setGuarantor1Name(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Phone *"
-                    value={guarantor1Phone}
-                    onChange={e => setGuarantor1Phone(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="CNIC *"
-                    value={guarantor1Cnic}
-                    onChange={e => setGuarantor1Cnic(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Relation"
-                    value={guarantor1Rel}
-                    onChange={e => setGuarantor1Rel(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
+              <div className="border border-slate-200 rounded-xl p-3.5 space-y-3">
+                <div>
+                  <span className="text-xs font-bold text-slate-800 uppercase tracking-wider block mb-2">
+                    1st Guarantor / Zamin (Optional)
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      placeholder="1st Guarantor Full Name"
+                      value={guarantor1Name}
+                      onChange={e => setGuarantor1Name(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Father Name (Waldiyat)"
+                      value={guarantor1FatherName}
+                      onChange={e => setGuarantor1FatherName(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Phone"
+                      value={guarantor1Phone}
+                      onChange={e => setGuarantor1Phone(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="CNIC"
+                      value={guarantor1Cnic}
+                      onChange={e => setGuarantor1Cnic(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Relation"
+                      value={guarantor1Rel}
+                      onChange={e => setGuarantor1Rel(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Address (Pata)"
+                      value={guarantor1Address}
+                      onChange={e => setGuarantor1Address(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                  </div>
                 </div>
 
-                <span className="text-xs font-bold text-slate-600 uppercase tracking-wider block pt-2">
-                  2nd Guarantor / Zamin (Optional)
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                  <input
-                    type="text"
-                    placeholder="2nd Guarantor Name"
-                    value={guarantor2Name}
-                    onChange={e => setGuarantor2Name(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    placeholder="2nd Guarantor Phone"
-                    value={guarantor2Phone}
-                    onChange={e => setGuarantor2Phone(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    placeholder="2nd Guarantor CNIC"
-                    value={guarantor2Cnic}
-                    onChange={e => setGuarantor2Cnic(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Relation"
-                    value={guarantor2Rel}
-                    onChange={e => setGuarantor2Rel(e.target.value)}
-                    className="rounded-lg border border-slate-200 p-2 text-xs"
-                  />
+                <div className="pt-2 border-t border-slate-100">
+                  <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block mb-2">
+                    2nd Guarantor / Zamin (Optional)
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      placeholder="2nd Guarantor Full Name"
+                      value={guarantor2Name}
+                      onChange={e => setGuarantor2Name(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="2nd Guarantor Father Name (Waldiyat)"
+                      value={guarantor2FatherName}
+                      onChange={e => setGuarantor2FatherName(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="2nd Guarantor Phone"
+                      value={guarantor2Phone}
+                      onChange={e => setGuarantor2Phone(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="2nd Guarantor CNIC"
+                      value={guarantor2Cnic}
+                      onChange={e => setGuarantor2Cnic(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Relation"
+                      value={guarantor2Rel}
+                      onChange={e => setGuarantor2Rel(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="2nd Guarantor Address (Pata)"
+                      value={guarantor2Address}
+                      onChange={e => setGuarantor2Address(e.target.value)}
+                      className="rounded-lg border border-slate-200 p-2 text-xs"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1191,6 +1573,96 @@ export const InstallmentsView: React.FC = () => {
                 </button>
                 <button type="submit" className="flex-1 rounded-xl bg-blue-600 py-2.5 font-bold text-white hover:bg-blue-700">
                   Confirm & Generate Schedule
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Inline Customer Modal inside Installments */}
+      {showQuickCustomerModal && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">Quick Register Customer</h3>
+              <button onClick={() => setShowQuickCustomerModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleQuickCreateCustomer} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={qcName}
+                  onChange={e => setQcName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 p-2.5"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Father Name (Waldiyat)</label>
+                <input
+                  type="text"
+                  value={qcFatherName}
+                  onChange={e => setQcFatherName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 p-2.5"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Phone *</label>
+                  <input
+                    type="text"
+                    required
+                    value={qcPhone}
+                    onChange={e => setQcPhone(e.target.value)}
+                    placeholder="03XX-XXXXXXX"
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">CNIC</label>
+                  <input
+                    type="text"
+                    value={qcCnic}
+                    onChange={e => setQcCnic(e.target.value)}
+                    placeholder="XXXXX-XXXXXXX-X"
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Area / Sector</label>
+                  <input
+                    type="text"
+                    value={qcSector}
+                    onChange={e => setQcSector(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Address</label>
+                  <input
+                    type="text"
+                    value={qcAddress}
+                    onChange={e => setQcAddress(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickCustomerModal(false)}
+                  className="flex-1 rounded-xl border border-slate-200 py-2 font-semibold text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="flex-1 rounded-xl bg-blue-600 hover:bg-blue-700 py-2 font-bold text-white">
+                  Save & Select
                 </button>
               </div>
             </form>
@@ -1296,20 +1768,66 @@ export const InstallmentsView: React.FC = () => {
         !showCommitmentModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
             <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Installment Schedule — A/C #{selectedAccount.accountNumber}
-                  </h3>
-                  <p className="text-xs text-slate-500 font-medium">
-                    {selectedAccount.customerName} • {selectedAccount.productName}
-                    {selectedAccount.locationSector ? ` • Sector: ${selectedAccount.locationSector}` : ''}
-                  </p>
+              <div className="flex items-start justify-between pb-3 border-b border-slate-100 gap-3">
+                <div className="flex items-center gap-3">
+                  {selectedAccount.customerPhoto && (
+                    <img
+                      src={selectedAccount.customerPhoto}
+                      alt={selectedAccount.customerName}
+                      className="h-14 w-14 rounded-xl object-cover border border-slate-200 shrink-0"
+                    />
+                  )}
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Installment Schedule — A/C #{selectedAccount.accountNumber}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-medium">
+                      {selectedAccount.customerName}
+                      {selectedAccount.customerFatherName ? ` s/o ${selectedAccount.customerFatherName}` : ''} •{' '}
+                      {selectedAccount.productName}
+                      {(selectedAccount.locationSector || selectedAccount.subArea)
+                        ? ` • Area: ${[selectedAccount.locationSector, selectedAccount.subArea].filter(Boolean).join(' / ')}`
+                        : ''}
+                    </p>
+                  </div>
                 </div>
                 <button onClick={() => setSelectedAccount(null)} className="text-slate-400 hover:text-slate-600">
                   <X className="h-5 w-5" />
                 </button>
               </div>
+
+              {(selectedAccount.guarantor1Name || selectedAccount.guarantor2Name) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div>
+                    <p className="font-bold text-slate-700 uppercase text-[10px]">1st Guarantor / Zamin</p>
+                    <p className="font-semibold text-slate-900">
+                      {selectedAccount.guarantor1Name || '—'}
+                      {selectedAccount.guarantor1FatherName ? ` s/o ${selectedAccount.guarantor1FatherName}` : ''}
+                    </p>
+                    <p className="text-slate-500">
+                      {selectedAccount.guarantor1Phone || '—'} • CNIC: {selectedAccount.guarantor1Cnic || '—'}
+                      {selectedAccount.guarantor1Relation ? ` (${selectedAccount.guarantor1Relation})` : ''}
+                    </p>
+                    {selectedAccount.guarantor1Address && (
+                      <p className="text-slate-500">Address: {selectedAccount.guarantor1Address}</p>
+                    )}
+                  </div>
+                  <div>
+                    <p className="font-bold text-slate-700 uppercase text-[10px]">2nd Guarantor / Zamin</p>
+                    <p className="font-semibold text-slate-900">
+                      {selectedAccount.guarantor2Name || '—'}
+                      {selectedAccount.guarantor2FatherName ? ` s/o ${selectedAccount.guarantor2FatherName}` : ''}
+                    </p>
+                    <p className="text-slate-500">
+                      {selectedAccount.guarantor2Phone || '—'} • CNIC: {selectedAccount.guarantor2Cnic || '—'}
+                      {selectedAccount.guarantor2Relation ? ` (${selectedAccount.guarantor2Relation})` : ''}
+                    </p>
+                    {selectedAccount.guarantor2Address && (
+                      <p className="text-slate-500">Address: {selectedAccount.guarantor2Address}</p>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
                 <table className="w-full text-left">
@@ -1612,21 +2130,39 @@ export const InstallmentsView: React.FC = () => {
       {/* Edit Plan / Dual Guarantors / Sector Modal */}
       {showEditModal && selectedAccount && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-900">Edit Guarantors, Sector & Recovery Details</h3>
+              <h3 className="text-sm font-bold text-slate-900">Edit Guarantors, Area/Sub-Area & Photo</h3>
               <button onClick={() => setShowEditModal(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="h-5 w-5" />
               </button>
             </div>
             <form onSubmit={handleEditPlanSubmit} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Sector / Area</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Customer Father Name</label>
+                  <input
+                    type="text"
+                    value={editCustomerFatherName}
+                    onChange={e => setEditCustomerFatherName(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 p-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Area / Sector</label>
                   <input
                     type="text"
                     value={editLocationSector}
                     onChange={e => setEditLocationSector(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 p-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Sub-Area / Block (4B, 4A)</label>
+                  <input
+                    type="text"
+                    value={editSubArea}
+                    onChange={e => setEditSubArea(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 p-2"
                   />
                 </div>
@@ -1659,11 +2195,41 @@ export const InstallmentsView: React.FC = () => {
                 </div>
               </div>
 
-              <p className="font-bold text-slate-700 pt-1">1st Guarantor</p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="font-semibold text-slate-700">Customer / Form Photo</span>
+                {editCustomerPhoto ? (
+                  <div className="flex items-center gap-2">
+                    <img
+                      src={editCustomerPhoto}
+                      alt="Customer Form"
+                      className="h-10 w-10 rounded-lg object-cover border border-slate-300"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setEditCustomerPhoto('')}
+                      className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-blue-300 bg-blue-50 text-blue-700 font-bold cursor-pointer">
+                    <Camera className="h-3.5 w-3.5" />
+                    <span>Upload Photo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={e => handlePhotoFileSelect(e, setEditCustomerPhoto)}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
+
+              <p className="font-bold text-slate-700 pt-1">1st Guarantor / Zamin (Optional)</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <input
                   type="text"
-                  required
                   placeholder="Guarantor 1 Name"
                   value={editGuarantorName}
                   onChange={e => setEditGuarantorName(e.target.value)}
@@ -1671,7 +2237,13 @@ export const InstallmentsView: React.FC = () => {
                 />
                 <input
                   type="text"
-                  required
+                  placeholder="Father Name (Waldiyat)"
+                  value={editGuarantorFatherName}
+                  onChange={e => setEditGuarantorFatherName(e.target.value)}
+                  className="rounded-xl border border-slate-200 p-2"
+                />
+                <input
+                  type="text"
                   placeholder="Guarantor 1 Phone"
                   value={editGuarantorPhone}
                   onChange={e => setEditGuarantorPhone(e.target.value)}
@@ -1679,7 +2251,6 @@ export const InstallmentsView: React.FC = () => {
                 />
                 <input
                   type="text"
-                  required
                   placeholder="Guarantor 1 CNIC"
                   value={editGuarantorCnic}
                   onChange={e => setEditGuarantorCnic(e.target.value)}
@@ -1692,15 +2263,29 @@ export const InstallmentsView: React.FC = () => {
                   onChange={e => setEditGuarantorRel(e.target.value)}
                   className="rounded-xl border border-slate-200 p-2"
                 />
+                <input
+                  type="text"
+                  placeholder="Address (Pata)"
+                  value={editGuarantorAddress}
+                  onChange={e => setEditGuarantorAddress(e.target.value)}
+                  className="rounded-xl border border-slate-200 p-2"
+                />
               </div>
 
-              <p className="font-bold text-slate-700 pt-1">2nd Guarantor (Optional)</p>
-              <div className="grid grid-cols-2 gap-2">
+              <p className="font-bold text-slate-700 pt-1">2nd Guarantor / Zamin (Optional)</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <input
                   type="text"
                   placeholder="Guarantor 2 Name"
                   value={editGuarantor2Name}
                   onChange={e => setEditGuarantor2Name(e.target.value)}
+                  className="rounded-xl border border-slate-200 p-2"
+                />
+                <input
+                  type="text"
+                  placeholder="Father Name (Waldiyat)"
+                  value={editGuarantor2FatherName}
+                  onChange={e => setEditGuarantor2FatherName(e.target.value)}
                   className="rounded-xl border border-slate-200 p-2"
                 />
                 <input
@@ -1722,6 +2307,13 @@ export const InstallmentsView: React.FC = () => {
                   placeholder="Relation"
                   value={editGuarantor2Rel}
                   onChange={e => setEditGuarantor2Rel(e.target.value)}
+                  className="rounded-xl border border-slate-200 p-2"
+                />
+                <input
+                  type="text"
+                  placeholder="Address (Pata)"
+                  value={editGuarantor2Address}
+                  onChange={e => setEditGuarantor2Address(e.target.value)}
                   className="rounded-xl border border-slate-200 p-2"
                 />
               </div>

@@ -27,6 +27,8 @@ import {
   applyVoucherToAccounts,
   buildChequeBounceVoucher,
   buildChequeClearanceVoucher,
+  buildCustomerWasooliVoucher,
+  buildDailyExpenseVoucher,
   buildInstallmentCreationVoucher,
   buildInstallmentReceiptVoucher,
   buildPurchaseReturnVoucher,
@@ -251,7 +253,15 @@ export function applyCloudCollectionSnapshot(colName: CloudCollectionName, docs:
   } else if (colName === 'accounts') {
     cloudInitializedFlags.accountsReceived = true;
     if (docs.length > 0) {
-      db.accounts = [...docs].sort((a, b) => String(a.code).localeCompare(String(b.code)));
+      const sorted = [...docs].sort((a, b) => String(a.code).localeCompare(String(b.code)));
+      if (!sorted.some(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES)) {
+        const defaultDailyExpense = initialChartOfAccounts.find(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES);
+        if (defaultDailyExpense) {
+          sorted.push({ ...defaultDailyExpense, currentBalance: 0 });
+          sorted.sort((a, b) => String(a.code).localeCompare(String(b.code)));
+        }
+      }
+      db.accounts = sorted;
       cloudInitializedFlags.accounts = true;
     } else {
       cloudInitializedFlags.accounts = false;
@@ -984,7 +994,38 @@ export function createPurchaseInvoice(invoice: Omit<PurchaseInvoice, 'id' | 'cre
       prod.stockQuantity = Math.round(prod.stockQuantity + Number(item.quantity || 0));
       prod.purchasePrice = item.purchasePrice || prod.purchasePrice;
       (prod as any).updatedAt = nowIso;
-      if (item.serialNumbers && item.serialNumbers.length > 0) {
+
+      const detailRows = (item.unitDetails || []).filter(
+        u =>
+          Boolean(u.serialNumber?.trim()) ||
+          Boolean(u.engineNumber?.trim()) ||
+          Boolean(u.chassisNumber?.trim()) ||
+          Boolean(u.registrationNumber?.trim())
+      );
+
+      if (detailRows.length > 0) {
+        if (!prod.serials) prod.serials = [];
+        detailRows.forEach((u, idx) => {
+          const fallbackSerial = `UNIT-${Date.now().toString().slice(-5)}-${idx + 1}`;
+          const newUnit: SerialUnit = {
+            serialNumber: u.serialNumber?.trim() || u.engineNumber?.trim() || u.chassisNumber?.trim() || fallbackSerial,
+            productId: prod.id,
+            productName: prod.name,
+            condition: 'Brand New',
+            purchaseCost: item.purchasePrice,
+            supplierId: newInvoice.supplierId,
+            supplierName: newInvoice.supplierName,
+            purchaseInvoiceNo: newInvoice.invoiceNumber,
+            purchaseDate: newInvoice.date,
+            status: 'In Stock',
+            warrantyMonths: prod.warrantyMonths,
+            ...(u.engineNumber?.trim() ? { engineNumber: u.engineNumber.trim() } : {}),
+            ...(u.chassisNumber?.trim() ? { chassisNumber: u.chassisNumber.trim() } : {}),
+            ...(u.registrationNumber?.trim() ? { registrationNumber: u.registrationNumber.trim() } : {}),
+          };
+          prod.serials!.push(newUnit);
+        });
+      } else if (item.serialNumbers && item.serialNumbers.length > 0) {
         if (!prod.serials) prod.serials = [];
         item.serialNumbers.forEach(sn => {
           const newUnit: SerialUnit = {
@@ -1164,7 +1205,7 @@ export function createSalesInvoice(
     }
   });
 
-  if (newSale.saleType === 'Credit' && newSale.remainingBalance > 0) {
+  if ((newSale.saleType === 'Credit' || newSale.saleType === 'Wholesale') && newSale.remainingBalance > 0) {
     const cust = db.customers.find(c => c.id === newSale.customerId);
     if (cust) {
       cust.currentBalance = roundMoney(cust.currentBalance + newSale.remainingBalance);
@@ -1264,22 +1305,58 @@ export function getInstallmentAccounts(): InstallmentAccount[] {
   return getDatabase().installments;
 }
 
+export function getUnpaidOverdueMonthsCount(
+  account: InstallmentAccount,
+  asOfDate: string = new Date().toISOString().split('T')[0]
+): number {
+  if (account.status === 'Completed' || account.status === 'Closed Early' || account.remainingBalance <= 0) {
+    return 0;
+  }
+  return (account.schedule || []).filter(
+    item =>
+      item.status !== 'Paid' &&
+      Number(item.remainingAmount || 0) > 0 &&
+      (item.status === 'Overdue' || item.dueDate <= asOfDate)
+  ).length;
+}
+
 export function createInstallmentAccount(account: Omit<InstallmentAccount, 'id' | 'totalReceived' | 'status' | 'remainingBalance'>): InstallmentAccount {
   const db = getDatabase();
   const user = getActiveUser();
   const uid = getActorUid();
 
+  const resolvedAccountNumber = (account.accountNumber || `INST-${Date.now().toString().slice(-5)}`).trim().slice(0, 64);
+  const safeId = sanitizeDocId(resolvedAccountNumber || `INST-${Date.now().toString().slice(-5)}`);
+
   const newAccount: InstallmentAccount & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
     ...account,
-    id: sanitizeDocId(account.accountNumber || `INST-${Date.now().toString().slice(-5)}`),
+    id: safeId,
+    accountNumber: resolvedAccountNumber,
     orgId: ORG_ID,
     createdByUid: uid,
-    durationMonths: Math.max(1, Math.round(Number(account.durationMonths) || 12)),
+    durationMonths: Math.max(1, Math.min(60, Math.round(Number(account.durationMonths) || 12))),
+    schedule: (account.schedule || []).slice(0, 60),
+    guarantor1Name: account.guarantor1Name?.trim() || '',
+    guarantor1FatherName: account.guarantor1FatherName?.trim() || '',
+    guarantor1Phone: account.guarantor1Phone?.trim() || '',
+    guarantor1Cnic: account.guarantor1Cnic?.trim() || '',
+    guarantor1Relation: account.guarantor1Relation?.trim() || '',
+    guarantor1Address: account.guarantor1Address?.trim() || '',
+    guarantor2Name: account.guarantor2Name?.trim() || '',
+    guarantor2FatherName: account.guarantor2FatherName?.trim() || '',
+    guarantor2Phone: account.guarantor2Phone?.trim() || '',
+    guarantor2Cnic: account.guarantor2Cnic?.trim() || '',
+    guarantor2Relation: account.guarantor2Relation?.trim() || '',
+    guarantor2Address: account.guarantor2Address?.trim() || '',
     totalReceived: account.downPayment,
     remainingBalance: account.totalFinancedPayable,
     status: 'Active',
     updatedAt: new Date().toISOString(),
   };
+
+  if (!newAccount.customerFatherName) delete newAccount.customerFatherName;
+  if (!newAccount.subArea) delete newAccount.subArea;
+  if (!newAccount.customerPhoto) delete newAccount.customerPhoto;
 
   const batchOps: BatchWriteOp[] = [{ collection: 'installments', id: newAccount.id, data: newAccount }];
 
@@ -1440,16 +1517,22 @@ export function updateInstallmentAccountDetails(
   updates: Partial<
     Pick<
       InstallmentAccount,
+      | 'customerFatherName'
+      | 'customerPhoto'
       | 'guarantor1Name'
+      | 'guarantor1FatherName'
       | 'guarantor1Phone'
       | 'guarantor1Cnic'
       | 'guarantor1Relation'
+      | 'guarantor1Address'
       | 'guarantor2Name'
+      | 'guarantor2FatherName'
       | 'guarantor2Phone'
       | 'guarantor2Cnic'
       | 'guarantor2Relation'
       | 'guarantor2Address'
       | 'locationSector'
+      | 'subArea'
       | 'mobile2'
       | 'profession'
       | 'referenceName'
@@ -1677,6 +1760,138 @@ export function createVoucher(voucher: Omit<Voucher, 'id' | 'createdBy' | 'statu
   persistBatchIfLive(batchOps);
   logAuditAction('Accounting', 'Post Voucher', `Posted ${newVoucher.voucherType} #${newVoucher.voucherNumber} amount PKR ${newVoucher.amount.toLocaleString()}`, newVoucher.id);
   return newVoucher;
+}
+
+export function recordCustomerKhataPayment(params: {
+  customerId: string;
+  amount: number;
+  paymentMethod?: 'Cash' | 'Bank' | 'Cheque';
+  date?: string;
+  notes?: string;
+}): { voucher: Voucher; updatedCustomer: Customer } {
+  const db = getDatabase();
+  const user = getActiveUser();
+  const uid = getActorUid();
+  const cust = db.customers.find(c => c.id === params.customerId);
+  if (!cust) {
+    throw new Error('Customer profile not found.');
+  }
+  const amt = roundMoney(params.amount);
+  if (amt <= 0) {
+    throw new Error('Wasooli / payment amount must be greater than 0.');
+  }
+  const date = params.date || new Date().toISOString().split('T')[0];
+  const method = params.paymentMethod || 'Cash';
+  const receiptNumber = `WAS-${Date.now().toString().slice(-6)}`;
+
+  const voucher = buildCustomerWasooliVoucher({
+    receiptNumber,
+    customerId: cust.id,
+    customerName: cust.name,
+    amount: amt,
+    paymentMethod: method,
+    date,
+    notes: params.notes,
+    createdBy: user.name,
+    uid,
+  });
+
+  cust.currentBalance = roundMoney(cust.currentBalance - amt);
+  db.accounts = applyVoucherToAccounts(db.accounts, voucher.entries);
+  db.vouchers.unshift(voucher);
+
+  const batchOps: BatchWriteOp[] = [
+    { collection: 'vouchers', id: voucher.id, data: { ...voucher, orgId: ORG_ID } },
+    { collection: 'customers', id: cust.id, data: { ...cust, orgId: ORG_ID } },
+  ];
+  for (const entry of voucher.entries) {
+    const acc = db.accounts.find(a => a.id === entry.accountId);
+    if (acc) batchOps.push({ collection: 'accounts', id: acc.id, data: { ...acc, orgId: ORG_ID } });
+  }
+
+  saveDatabase(db);
+  persistBatchIfLive(batchOps);
+  logAuditAction(
+    'Khata & Wasooli',
+    'Receive Khata Payment',
+    `Received Khata Wasooli PKR ${amt.toLocaleString()} from ${cust.name} (${method}). New Khata Balance: PKR ${cust.currentBalance.toLocaleString()}`,
+    voucher.id
+  );
+  return { voucher, updatedCustomer: { ...cust } };
+}
+
+export function recordDailyShopExpense(params: {
+  expenseAccountId?: string;
+  amount: number;
+  paymentMethod?: 'Cash' | 'Bank';
+  date?: string;
+  description: string;
+}): Voucher {
+  const db = getDatabase();
+  const user = getActiveUser();
+  const uid = getActorUid();
+  const amt = roundMoney(params.amount);
+  if (amt <= 0) {
+    throw new Error('Expense amount must be greater than 0.');
+  }
+  if (!params.description?.trim()) {
+    throw new Error('Please enter expense description (e.g., Chai, Baraf, Petrol, Bijli).');
+  }
+
+  let expAccId = params.expenseAccountId || ACCOUNT_IDS.DAILY_EXPENSES;
+  let expAcc = db.accounts.find(a => a.id === expAccId);
+  const batchOps: BatchWriteOp[] = [];
+
+  if (!expAcc && expAccId === ACCOUNT_IDS.DAILY_EXPENSES) {
+    const seedAcc = initialChartOfAccounts.find(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES);
+    if (seedAcc) {
+      if (user.role === 'Owner') {
+        expAcc = { ...seedAcc, currentBalance: 0 };
+        db.accounts.push(expAcc);
+      } else {
+        expAcc = db.accounts.find(a => a.id === 'ACC-502') || db.accounts.find(a => a.category === 'Expense');
+        if (expAcc) expAccId = expAcc.id;
+      }
+    }
+  }
+  if (!expAcc) {
+    throw new Error('Selected expense account was not found in Chart of Accounts.');
+  }
+
+  const voucherNumber = `EXP-${Date.now().toString().slice(-6)}`;
+  const date = params.date || new Date().toISOString().split('T')[0];
+  const method = params.paymentMethod || 'Cash';
+
+  const voucher = buildDailyExpenseVoucher({
+    voucherNumber,
+    expenseAccountId: expAcc.id,
+    expenseAccountName: expAcc.name,
+    amount: amt,
+    paymentMethod: method,
+    date,
+    description: params.description.trim(),
+    createdBy: user.name,
+    uid,
+  });
+
+  db.accounts = applyVoucherToAccounts(db.accounts, voucher.entries);
+  db.vouchers.unshift(voucher);
+
+  batchOps.push({ collection: 'vouchers', id: voucher.id, data: { ...voucher, orgId: ORG_ID } });
+  for (const entry of voucher.entries) {
+    const acc = db.accounts.find(a => a.id === entry.accountId);
+    if (acc) batchOps.push({ collection: 'accounts', id: acc.id, data: { ...acc, orgId: ORG_ID } });
+  }
+
+  saveDatabase(db);
+  persistBatchIfLive(batchOps);
+  logAuditAction(
+    'Accounting',
+    'Daily Shop Expense',
+    `Recorded ${method} expense PKR ${amt.toLocaleString()} (${expAcc.name}): ${params.description.trim()}`,
+    voucher.id
+  );
+  return voucher;
 }
 
 export function reverseVoucher(voucherId: string, reason: string): Voucher {
@@ -2475,8 +2690,9 @@ export function getInventoryReportsData() {
       sku: p.sku,
       brand: p.brand,
       category: p.category,
-      engineNumber: p.engineNumber,
-      chassisNumber: p.chassisNumber,
+      engineNumber: s.engineNumber || p.engineNumber,
+      chassisNumber: s.chassisNumber || p.chassisNumber,
+      registrationNumber: s.registrationNumber || p.registrationNumber,
     }))
   );
   const damagedAndReturned = products.filter(
@@ -2613,19 +2829,23 @@ export function getInstallmentReportsData(asOfDate: string = new Date().toISOStr
   const guarantorDirectory = accounts.map(a => ({
     accountNumber: a.accountNumber,
     customerName: a.customerName,
-    guarantor1Name: a.guarantor1Name,
-    guarantor1Phone: a.guarantor1Phone,
-    guarantor1Cnic: a.guarantor1Cnic,
-    guarantor1Relation: a.guarantor1Relation,
+    guarantor1Name: a.guarantor1Name || '—',
+    guarantor1FatherName: a.guarantor1FatherName || '—',
+    guarantor1Phone: a.guarantor1Phone || '—',
+    guarantor1Cnic: a.guarantor1Cnic || '—',
+    guarantor1Relation: a.guarantor1Relation || '—',
+    guarantor1Address: a.guarantor1Address || '—',
     guarantor2Name: a.guarantor2Name || '—',
+    guarantor2FatherName: a.guarantor2FatherName || '—',
     guarantor2Phone: a.guarantor2Phone || '—',
     guarantor2Cnic: a.guarantor2Cnic || '—',
     guarantor2Relation: a.guarantor2Relation || '—',
+    guarantor2Address: a.guarantor2Address || '—',
   }));
 
   const sectorMap = new Map<string, { sector: string; accounts: number; totalRemaining: number; overdueAccounts: number }>();
   for (const a of accounts) {
-    const sec = a.locationSector || 'General Showroom Area';
+    const sec = [a.locationSector, a.subArea].filter(Boolean).join(' / ') || 'General Showroom Area';
     const cur = sectorMap.get(sec) || { sector: sec, accounts: 0, totalRemaining: 0, overdueAccounts: 0 };
     cur.accounts += 1;
     cur.totalRemaining = roundMoney(cur.totalRemaining + a.remainingBalance);

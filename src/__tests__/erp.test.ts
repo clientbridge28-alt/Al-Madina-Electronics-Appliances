@@ -93,11 +93,14 @@ import {
   getSupplierById,
   getSupplierLedgerEntries,
   getTasks,
+  getUnpaidOverdueMonthsCount,
   getVouchers,
   importDatabaseJSON,
   isDemoMode,
   receiveInstallmentPayment,
   reconcileCheque,
+  recordCustomerKhataPayment,
+  recordDailyShopExpense,
   rescheduleInstallmentPlan,
   reverseVoucher,
   saveCheque,
@@ -2193,5 +2196,217 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(sortedAudits[0].eventType).toBe('ADMIN_2FA_PASSED');
     expect(sortedAudits[1].id).toBe('ADMAUDIT-OLD');
     expect(sortedAudits[1].ipAddress).toBe('198.51.100.12');
+  });
+
+  it('24. Allows Installment Account creation with optional/empty guarantors, sanitizes custom Account # voucher IDs, and counts N+ overdue unpaid months', () => {
+    const { customer, product } = seedCleanFixtures();
+
+    const account = createInstallmentAccount({
+      accountNumber: '4B/102',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerFatherName: 'Mian Bashir',
+      customerPhone: customer.phone,
+      customerCnic: customer.cnic,
+      customerAddress: customer.address,
+      locationSector: 'Sector 4B',
+      subArea: '4B',
+      productId: product.id,
+      productName: product.name,
+      productModel: product.modelNumber,
+      salesInvoiceNo: 'INV-4B-102',
+      cashPrice: 120000,
+      installmentPrice: 150000,
+      downPayment: 30000,
+      financedAmount: 90000,
+      markupPercentage: 33.3,
+      markupAmount: 30000,
+      totalFinancedPayable: 120000,
+      totalPayableWithDown: 150000,
+      durationMonths: 12,
+      monthlyInstallment: 10000,
+      startDate: '2026-01-01',
+      firstDueDate: '2026-02-01',
+      // No guarantor1 or guarantor2 provided at all
+      recoveryOfficerId: 'EMP-1',
+      recoveryOfficerName: 'Kamran',
+      schedule: [
+        { installmentNumber: 1, dueDate: '2026-02-01', principalAmount: 7500, markupAmount: 2500, totalDue: 10000, paidAmount: 10000, remainingAmount: 0, status: 'Paid' },
+        { installmentNumber: 2, dueDate: '2026-03-01', principalAmount: 7500, markupAmount: 2500, totalDue: 10000, paidAmount: 0, remainingAmount: 10000, status: 'Overdue' },
+        { installmentNumber: 3, dueDate: '2026-04-01', principalAmount: 7500, markupAmount: 2500, totalDue: 10000, paidAmount: 0, remainingAmount: 10000, status: 'Upcoming' },
+        { installmentNumber: 4, dueDate: '2026-05-01', principalAmount: 7500, markupAmount: 2500, totalDue: 10000, paidAmount: 0, remainingAmount: 10000, status: 'Upcoming' },
+        { installmentNumber: 5, dueDate: '2026-12-01', principalAmount: 7500, markupAmount: 2500, totalDue: 10000, paidAmount: 0, remainingAmount: 10000, status: 'Upcoming' },
+      ],
+    });
+
+    expect(account.id).toBe('4B-102');
+    expect(account.accountNumber).toBe('4B/102');
+    expect(account.customerFatherName).toBe('Mian Bashir');
+    expect(account.subArea).toBe('4B');
+    expect(account.guarantor1Name).toBe('');
+    expect(getUnpaidOverdueMonthsCount(account, '2026-06-15')).toBe(3);
+
+    const createdVoucher = getVouchers().find(v => v.sourceRef === account.id);
+    expect(createdVoucher).toBeDefined();
+    expect(createdVoucher!.id).toBe('VCH-INST-4B-102');
+    expect(createdVoucher!.id.includes('/')).toBe(false);
+    expect(sumVoucherSides(createdVoucher!.entries).isBalanced).toBe(true);
+  });
+
+  it('25. Records Credit (Udhar) Purchase Invoice with 0 paid and stores per-unit Engine, Chassis, and Registration numbers on SerialUnits', () => {
+    const { supplier, product } = seedCleanFixtures();
+
+    const pur = createPurchaseInvoice({
+      invoiceNumber: 'PINV-BIKE-01',
+      supplierId: supplier.id,
+      supplierName: supplier.companyName,
+      supplierPhone: supplier.phone,
+      supplierAddress: supplier.address,
+      date: '2026-11-28',
+      items: [
+        {
+          productId: product.id,
+          productName: 'Unique 70cc 2026',
+          brand: 'Unique',
+          modelNumber: 'UD-70',
+          quantity: 2,
+          purchasePrice: 115000,
+          total: 230000,
+          serialNumbers: ['BIKE-001', 'BIKE-002'],
+          unitDetails: [
+            { serialNumber: 'BIKE-001', engineNumber: 'ENG-111', chassisNumber: 'CHS-111', registrationNumber: 'LEA-26-101' },
+            { serialNumber: 'BIKE-002', engineNumber: 'ENG-222', chassisNumber: 'CHS-222', registrationNumber: 'LEA-26-102' },
+          ],
+        },
+      ],
+      subTotal: 230000,
+      discount: 0,
+      tax: 0,
+      freightCharges: 0,
+      grandTotal: 230000,
+      paidAmount: 0,
+      remainingBalance: 230000,
+      paymentMethod: 'Credit',
+      status: 'Received',
+    });
+
+    expect(pur.remainingBalance).toBe(230000);
+    expect(getSupplierById(supplier.id)?.currentBalance).toBe(230000);
+
+    const updatedProd = getProductById(product.id)!;
+    expect(updatedProd.stockQuantity).toBe(2);
+    expect(updatedProd.serials).toHaveLength(2);
+    expect(updatedProd.serials![0].engineNumber).toBe('ENG-111');
+    expect(updatedProd.serials![0].chassisNumber).toBe('CHS-111');
+    expect(updatedProd.serials![0].registrationNumber).toBe('LEA-26-101');
+    expect(updatedProd.serials![1].engineNumber).toBe('ENG-222');
+
+    const invReports = getInventoryReportsData();
+    const firstUnitReport = invReports.serializedUnits.find(u => u.serialNumber === 'BIKE-001');
+    expect(firstUnitReport?.engineNumber).toBe('ENG-111');
+    expect(firstUnitReport?.registrationNumber).toBe('LEA-26-101');
+  });
+
+  it('26. Tracks Wholesale dealer Khata balance and partial lump-sum Wasooli payments into Cash in Hand & Accounts Receivable', () => {
+    const { customer, supplier, product } = seedCleanFixtures();
+
+    createPurchaseInvoice({
+      invoiceNumber: 'PINV-WH-1',
+      supplierId: supplier.id,
+      supplierName: supplier.companyName,
+      date: '2026-11-01',
+      items: [
+        {
+          productId: product.id,
+          productName: product.name,
+          brand: product.brand,
+          modelNumber: product.modelNumber,
+          quantity: 5,
+          purchasePrice: 50000,
+          total: 250000,
+        },
+      ],
+      subTotal: 250000,
+      discount: 0,
+      tax: 0,
+      freightCharges: 0,
+      grandTotal: 250000,
+      paidAmount: 250000,
+      remainingBalance: 0,
+      paymentMethod: 'Cash',
+      status: 'Received',
+    });
+
+    const wholesaleInv = createSalesInvoice({
+      invoiceNumber: 'INV-WH-500',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      saleType: 'Wholesale',
+      date: '2026-11-29',
+      items: [
+        {
+          productId: product.id,
+          productName: product.name,
+          brand: product.brand,
+          modelNumber: product.modelNumber,
+          quantity: 3,
+          unitPrice: 60000,
+          costPrice: 50000,
+          discount: 0,
+          total: 180000,
+        },
+      ],
+      subTotal: 180000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 180000,
+      paidAmount: 50000,
+      changeAmount: 0,
+      remainingBalance: 130000,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    expect(wholesaleInv.saleType).toBe('Wholesale');
+    expect(getCustomerById(customer.id)?.currentBalance).toBe(130000);
+
+    const cashBeforeWasooli = getChartOfAccounts().find(a => a.id === ACCOUNT_IDS.CASH)?.currentBalance || 0;
+    const wasooli = recordCustomerKhataPayment({
+      customerId: customer.id,
+      amount: 30000,
+      paymentMethod: 'Cash',
+      date: '2026-11-30',
+      notes: 'Partial dealer recovery',
+    });
+
+    expect(sumVoucherSides(wasooli.voucher.entries).isBalanced).toBe(true);
+    expect(wasooli.updatedCustomer.currentBalance).toBe(100000);
+    expect(getCustomerById(customer.id)?.currentBalance).toBe(100000);
+    const cashAfterWasooli = getChartOfAccounts().find(a => a.id === ACCOUNT_IDS.CASH)?.currentBalance || 0;
+    expect(cashAfterWasooli - cashBeforeWasooli).toBe(30000);
+  });
+
+  it('27. Deducts Cash in Hand and increases Daily Shop Expenses cleanly via recordDailyShopExpense', () => {
+    seedCleanFixtures();
+    const cashBefore = getChartOfAccounts().find(a => a.id === ACCOUNT_IDS.CASH)?.currentBalance || 0;
+
+    const expVoucher = recordDailyShopExpense({
+      expenseAccountId: ACCOUNT_IDS.DAILY_EXPENSES,
+      amount: 1250,
+      paymentMethod: 'Cash',
+      date: '2026-11-30',
+      description: 'Chai, Baraf & Petrol for showroom staff',
+    });
+
+    expect(sumVoucherSides(expVoucher.entries).isBalanced).toBe(true);
+    expect(expVoucher.voucherType).toBe('Payment Voucher');
+
+    const accounts = getChartOfAccounts();
+    const cashAfter = accounts.find(a => a.id === ACCOUNT_IDS.CASH)?.currentBalance || 0;
+    const dailyExpAcc = accounts.find(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES);
+
+    expect(cashBefore - cashAfter).toBe(1250);
+    expect(dailyExpAcc?.currentBalance).toBe(1250);
   });
 });

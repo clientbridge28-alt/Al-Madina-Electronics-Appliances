@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Plus, Search, CheckCircle2,
-  AlertTriangle, X, Trash2, Layers, RotateCcw
+  AlertTriangle, X, Trash2, Layers, RotateCcw, Wallet, Receipt, Banknote
 } from 'lucide-react';
 import {
   getChartOfAccounts,
@@ -9,6 +9,7 @@ import {
   createVoucher,
   reverseVoucher,
   saveAccountHead,
+  recordDailyShopExpense,
   getCustomers,
   getSuppliers,
   subscribeToDatabase,
@@ -36,8 +37,18 @@ export const AccountingView: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'Vouchers' | 'COA'>('Vouchers');
   const [searchQuery, setSearchQuery] = useState('');
   const [voucherTypeFilter, setVoucherTypeFilter] = useState<string>('All');
+  const [cashOnlyFilter, setCashOnlyFilter] = useState(false);
   const [showVoucherModal, setShowVoucherModal] = useState(false);
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
+  const [showDailyExpenseModal, setShowDailyExpenseModal] = useState(false);
+
+  // Daily Shop Expense Form
+  const [expDesc, setExpDesc] = useState('');
+  const [expAmount, setExpAmount] = useState<string>('');
+  const [expAccountId, setExpAccountId] = useState('ACC-506');
+  const [expPaymentMethod, setExpPaymentMethod] = useState<'Cash' | 'Bank'>('Cash');
+  const [expDate, setExpDate] = useState(new Date().toISOString().split('T')[0]);
+  const [expError, setExpError] = useState<string | null>(null);
 
   // Reversal modal
   const [reversingVoucher, setReversingVoucher] = useState<Voucher | null>(null);
@@ -61,10 +72,33 @@ export const AccountingView: React.FC = () => {
   const [accCategory, setAccCategory] = useState<AccountHead['category']>('Expense');
   const [accSubCategory, setAccSubCategory] = useState('Operating Expense');
 
+  const cashAccount = useMemo(() => accounts.find(a => a.id === 'ACC-101'), [accounts]);
+  const bankAccount = useMemo(() => accounts.find(a => a.id === 'ACC-102'), [accounts]);
+  const dailyExpenseAccount = useMemo(() => accounts.find(a => a.id === 'ACC-506'), [accounts]);
+  const expenseAccounts = useMemo(() => accounts.filter(a => a.category === 'Expense'), [accounts]);
+
+  const todayCashStats = useMemo(() => {
+    const today = new Date().toISOString().split('T')[0];
+    let todayIn = 0;
+    let todayOut = 0;
+    for (const v of vouchers) {
+      if (v.status === 'Cancelled' || v.date !== today) continue;
+      for (const e of v.entries) {
+        if (e.accountId === 'ACC-101') {
+          todayIn += Number(e.debit || 0);
+          todayOut += Number(e.credit || 0);
+        }
+      }
+    }
+    return { todayIn, todayOut, netToday: todayIn - todayOut };
+  }, [vouchers]);
+
   const filteredVouchers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return vouchers.filter(v => {
       const matchType = voucherTypeFilter === 'All' || v.voucherType === voucherTypeFilter;
+      const matchCash =
+        !cashOnlyFilter || v.entries.some(e => e.accountId === 'ACC-101' && (e.debit > 0 || e.credit > 0));
       const matchQuery =
         !q ||
         v.voucherNumber.toLowerCase().includes(q) ||
@@ -72,9 +106,9 @@ export const AccountingView: React.FC = () => {
         (v.narration || '').toLowerCase().includes(q) ||
         (v.partyName || '').toLowerCase().includes(q) ||
         (v.status || '').toLowerCase().includes(q);
-      return matchType && matchQuery;
+      return matchType && matchCash && matchQuery;
     });
-  }, [vouchers, searchQuery, voucherTypeFilter]);
+  }, [vouchers, searchQuery, voucherTypeFilter, cashOnlyFilter]);
 
   const filteredAccounts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -236,6 +270,52 @@ export const AccountingView: React.FC = () => {
     setNotice({ type: 'success', text: `Account head ${newAcc.code} - ${newAcc.name} added.` });
   };
 
+  const handleOpenDailyExpense = () => {
+    const defaultExpId =
+      accounts.find(a => a.id === 'ACC-506')?.id ||
+      expenseAccounts[0]?.id ||
+      'ACC-506';
+    setExpAccountId(defaultExpId);
+    setExpDesc('');
+    setExpAmount('');
+    setExpPaymentMethod('Cash');
+    setExpDate(new Date().toISOString().split('T')[0]);
+    setExpError(null);
+    setShowDailyExpenseModal(true);
+  };
+
+  const handleSaveDailyExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    setExpError(null);
+    const amt = Number(expAmount);
+    if (!amt || amt <= 0) {
+      setExpError('Please enter an expense amount greater than 0.');
+      return;
+    }
+    if (!expDesc.trim()) {
+      setExpError('Please enter a description (e.g., Chai, Baraf, Petrol, Bijli).');
+      return;
+    }
+    try {
+      const v = recordDailyShopExpense({
+        expenseAccountId: expAccountId,
+        amount: amt,
+        paymentMethod: expPaymentMethod,
+        date: expDate,
+        description: expDesc.trim(),
+      });
+      setVouchers(getVouchers());
+      setAccounts(getChartOfAccounts());
+      setShowDailyExpenseModal(false);
+      setNotice({
+        type: 'success',
+        text: `Daily Shop Expense #${v.voucherNumber} recorded (₨ ${amt.toLocaleString()} paid via ${expPaymentMethod === 'Cash' ? 'Cash in Hand' : 'Meezan Bank'}).`,
+      });
+    } catch (err: any) {
+      setExpError(err?.message || 'Could not record daily shop expense.');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -249,7 +329,14 @@ export const AccountingView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleOpenDailyExpense}
+            className="flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-98 whitespace-nowrap shrink-0"
+          >
+            <Receipt className="h-4 w-4" />
+            <span>+ Daily Shop Expense</span>
+          </button>
           <button
             onClick={() => setShowVoucherModal(true)}
             className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-98 whitespace-nowrap shrink-0"
@@ -264,6 +351,75 @@ export const AccountingView: React.FC = () => {
             <Layers className="h-4 w-4" />
             <span>New Account Head</span>
           </button>
+        </div>
+      </div>
+
+      {/* Cash in Hand (Drawer) & Daily Shop Expense KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 shadow-2xs flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider">Cash in Hand (Drawer)</span>
+            <Banknote className="h-4 w-4 text-emerald-700" />
+          </div>
+          <p className="text-xl font-black text-emerald-950 font-mono mt-1">
+            ₨ {(cashAccount?.currentBalance || 0).toLocaleString()}
+          </p>
+          <div className="flex items-center justify-between mt-1.5 text-[11px]">
+            <span className="text-emerald-700">
+              Today: +₨ {todayCashStats.todayIn.toLocaleString()} / -₨ {todayCashStats.todayOut.toLocaleString()}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('Vouchers');
+                setCashOnlyFilter(prev => !prev);
+              }}
+              className={`px-2 py-0.5 rounded font-bold transition ${
+                cashOnlyFilter
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              {cashOnlyFilter ? 'Showing Cash' : 'Cash Register'}
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Meezan Bank Balance</span>
+            <Wallet className="h-4 w-4 text-blue-600" />
+          </div>
+          <p className="text-xl font-black text-slate-900 font-mono mt-1">
+            ₨ {(bankAccount?.currentBalance || 0).toLocaleString()}
+          </p>
+          <span className="text-[11px] text-slate-400 mt-1.5">Online transfers, cards & cleared cheques</span>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 shadow-2xs flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider">Daily & Petty Expenses</span>
+            <Receipt className="h-4 w-4 text-amber-700" />
+          </div>
+          <p className="text-xl font-black text-amber-950 font-mono mt-1">
+            ₨ {(dailyExpenseAccount?.currentBalance || 0).toLocaleString()}
+          </p>
+          <div className="flex items-center justify-between mt-1.5 text-[11px]">
+            <span className="text-amber-800">Chai, Baraf, Fuel & Misc</span>
+            <button
+              type="button"
+              onClick={handleOpenDailyExpense}
+              className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold"
+            >
+              + Add Kharch
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs flex flex-col justify-between">
+          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Posted Vouchers</span>
+          <p className="text-xl font-black text-slate-900 font-mono mt-1">{vouchers.length}</p>
+          <span className="text-[11px] text-slate-400 mt-1.5">Double-entry balanced ledger entries</span>
         </div>
       </div>
 
@@ -827,6 +983,155 @@ export const AccountingView: React.FC = () => {
                   className="flex-1 rounded-xl bg-blue-600 py-2.5 font-bold text-white hover:bg-blue-700 shadow-sm"
                 >
                   Save Account Head
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Daily Shop Expense Modal */}
+      {showDailyExpenseModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-amber-600" />
+                <h3 className="text-sm font-bold text-slate-900">Record Daily Shop Expense (Kharch)</h3>
+              </div>
+              <button onClick={() => setShowDailyExpenseModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {expError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+                <span>{expError}</span>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Quick Common Expenses</span>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Chai / Guest Refreshments',
+                  'Baraf / Drinking Water',
+                  'Petrol / Bike Fuel',
+                  'Bijli / Generator Maintenance',
+                  'Showroom Rent',
+                  'Freight / Mazdoori',
+                  'Stationery & Misc Supplies',
+                ].map(preset => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setExpDesc(preset)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                      expDesc === preset
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-amber-50'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveDailyExpense} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Expense Description *</label>
+                <input
+                  type="text"
+                  required
+                  value={expDesc}
+                  onChange={e => setExpDesc(e.target.value)}
+                  placeholder="e.g. Afternoon chai & water for showroom"
+                  className="w-full rounded-xl border border-slate-200 p-2.5 focus:outline-none focus:border-amber-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Amount (₨) *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={expAmount}
+                    onChange={e => setExpAmount(e.target.value)}
+                    placeholder="e.g. 500"
+                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-bold text-sm focus:outline-none focus:border-amber-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={expDate}
+                    onChange={e => setExpDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Expense Account Head *</label>
+                <select
+                  value={expAccountId}
+                  onChange={e => setExpAccountId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white p-2.5 font-medium"
+                >
+                  {expenseAccounts.map(acc => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.code} - {acc.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Paid From *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpPaymentMethod('Cash')}
+                    className={`py-2 rounded-xl font-bold border transition ${
+                      expPaymentMethod === 'Cash'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    Cash in Hand (Drawer)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpPaymentMethod('Bank')}
+                    className={`py-2 rounded-xl font-bold border transition ${
+                      expPaymentMethod === 'Bank'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    Meezan Bank Account
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowDailyExpenseModal(false)}
+                  className="flex-1 rounded-xl border border-slate-200 py-2.5 font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-amber-600 hover:bg-amber-700 py-2.5 font-bold text-white shadow-sm"
+                >
+                  Save & Deduct Balance
                 </button>
               </div>
             </form>

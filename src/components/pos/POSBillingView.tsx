@@ -2,12 +2,12 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Search, Barcode, ShoppingCart, Trash2, Plus, Minus, 
   User, CheckCircle2, AlertCircle, RotateCcw, 
-  Printer, CreditCard, Banknote, ShieldAlert, X, Receipt, Eye
+  Printer, CreditCard, Banknote, ShieldAlert, X, Receipt, Eye, Wallet
 } from 'lucide-react';
 import { 
   getProducts, getCustomers, getSales, getSalesReturns,
   createSalesInvoice, createSalesReturn, logAuditAction,
-  saveCustomer, getActiveUser, getSettings, subscribeToDatabase 
+  saveCustomer, recordCustomerKhataPayment, getActiveUser, getSettings, subscribeToDatabase 
 } from '../../services/storage';
 import { Product, Customer, SaleItem, SalesInvoice, SalesReturnItem } from '../../types/erp';
 import { InvoicePrintModal } from './InvoicePrintModal';
@@ -52,11 +52,19 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
   const [newCustPhone, setNewCustPhone] = useState('');
   const [newCustCnic, setNewCustCnic] = useState('');
   const [newCustAddress, setNewCustAddress] = useState('');
+  const [newCustType, setNewCustType] = useState<'Retail' | 'Wholesale' | 'Credit'>('Retail');
+
+  // Khata Wasooli (Partial Payment Collection) modal state
+  const [showWasooliModal, setShowWasooliModal] = useState(false);
+  const [wasooliAmount, setWasooliAmount] = useState<string>('');
+  const [wasooliMethod, setWasooliMethod] = useState<'Cash' | 'Bank' | 'Cheque'>('Cash');
+  const [wasooliNotes, setWasooliNotes] = useState('');
+  const [wasooliError, setWasooliError] = useState<string | null>(null);
 
   // Cart state
   const [cartItems, setCartItems] = useState<SaleItem[]>([]);
   const [discountAmount, setDiscountAmount] = useState<number>(0);
-  const [saleType, setSaleType] = useState<'Cash' | 'Credit' | 'Installment'>('Cash');
+  const [saleType, setSaleType] = useState<'Cash' | 'Credit' | 'Wholesale' | 'Installment'>('Cash');
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Bank Transfer' | 'Card' | 'Cheque'>('Cash');
   const [amountPaid, setAmountPaid] = useState<number>(0);
   const [salesNotes, setSalesNotes] = useState('');
@@ -144,6 +152,9 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
         );
       } else {
         const availableSerial = product.serials?.find(s => s.status === 'In Stock')?.serialNumber;
+        const unitPrice = saleType === 'Wholesale'
+          ? (product.wholesalePrice && product.wholesalePrice > 0 ? product.wholesalePrice : product.retailPrice)
+          : product.retailPrice;
         return [
           ...prev,
           {
@@ -152,15 +163,37 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
             brand: product.brand,
             modelNumber: product.modelNumber,
             quantity: 1,
-            unitPrice: product.retailPrice,
+            unitPrice,
             costPrice: product.purchasePrice,
             discount: 0,
-            total: product.retailPrice,
+            total: unitPrice,
             selectedSerial: availableSerial
           }
         ];
       }
     });
+  };
+
+  const handleSaleTypeChange = (nextType: 'Cash' | 'Credit' | 'Wholesale' | 'Installment') => {
+    setSaleType(nextType);
+    setCartItems(prev =>
+      prev.map(item => {
+        const prod = products.find(p => p.id === item.productId);
+        if (!prod) return item;
+        const nextUnitPrice =
+          nextType === 'Wholesale'
+            ? (prod.wholesalePrice && prod.wholesalePrice > 0 ? prod.wholesalePrice : prod.retailPrice)
+            : prod.retailPrice;
+        return {
+          ...item,
+          unitPrice: nextUnitPrice,
+          total: item.quantity * nextUnitPrice,
+        };
+      })
+    );
+    if (nextType === 'Credit' || nextType === 'Wholesale') {
+      setAmountPaid(0);
+    }
   };
 
   // Update item quantity
@@ -183,6 +216,18 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     });
   };
 
+  // Update inline item unit price (Wholesale / Negotiated)
+  const updateUnitPrice = (productId: string, price: number) => {
+    const safePrice = Math.max(0, Number(price) || 0);
+    setCartItems(prev =>
+      prev.map(item =>
+        item.productId === productId
+          ? { ...item, unitPrice: safePrice, total: item.quantity * safePrice }
+          : item
+      )
+    );
+  };
+
   // Update item serial
   const updateSerial = (productId: string, serial: string) => {
     setCartItems(prev => 
@@ -199,12 +244,10 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
   const subTotal = useMemo(() => cartItems.reduce((sum, item) => sum + item.total, 0), [cartItems]);
   const grandTotal = useMemo(() => Math.max(0, subTotal - discountAmount), [subTotal, discountAmount]);
 
-  // Default paid amount when subtotal changes
+  // Default paid amount when subtotal changes in Cash mode
   React.useEffect(() => {
     if (saleType === 'Cash') {
       setAmountPaid(grandTotal);
-    } else if (saleType === 'Credit') {
-      setAmountPaid(0);
     }
   }, [grandTotal, saleType]);
 
@@ -217,6 +260,11 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     if (grandTotal > amountPaid) return grandTotal - amountPaid;
     return 0;
   }, [grandTotal, amountPaid]);
+
+  const selectedCustomerObj = useMemo(
+    () => (selectedCustomerId === 'walk-in' ? null : customers.find(c => c.id === selectedCustomerId) || null),
+    [customers, selectedCustomerId]
+  );
 
   // Quick Customer Registration
   const handleCreateCustomer = (e: React.FormEvent) => {
@@ -232,8 +280,8 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
       city: 'Lahore',
       openingBalance: 0,
       currentBalance: 0,
-      creditLimit: 250000,
-      customerType: 'Retail',
+      creditLimit: newCustType === 'Wholesale' ? 1000000 : 250000,
+      customerType: newCustType,
       createdAt: new Date().toISOString().split('T')[0]
     };
 
@@ -246,6 +294,35 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     setNewCustAddress('');
   };
 
+  // Receive Partial / Full Khata Payment (Wasooli)
+  const handleReceiveWasooli = (e: React.FormEvent) => {
+    e.preventDefault();
+    setWasooliError(null);
+    if (!selectedCustomerObj) return;
+    const amt = Number(wasooliAmount);
+    if (!amt || amt <= 0) {
+      setWasooliError('Please enter a valid Wasooli amount greater than 0.');
+      return;
+    }
+    try {
+      const res = recordCustomerKhataPayment({
+        customerId: selectedCustomerObj.id,
+        amount: amt,
+        paymentMethod: wasooliMethod,
+        notes: wasooliNotes.trim() || undefined,
+      });
+      setShowWasooliModal(false);
+      setWasooliAmount('');
+      setWasooliNotes('');
+      setNotice({
+        type: 'success',
+        text: `Wasooli #${res.voucher.voucherNumber} received (₨ ${amt.toLocaleString()} via ${wasooliMethod}) for ${selectedCustomerObj.name}. Updated Khata Balance: ₨ ${res.updatedCustomer.currentBalance.toLocaleString()}.`,
+      });
+    } catch (err: any) {
+      setWasooliError(err?.message || 'Could not record Khata Wasooli.');
+    }
+  };
+
   // Complete Sale & Post Invoice
   const handleCheckout = () => {
     if (cartItems.length === 0) {
@@ -253,8 +330,8 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
       return;
     }
 
-    if (saleType === 'Credit' && selectedCustomerId === 'walk-in') {
-      setNotice({ type: 'error', text: 'Credit sales require selecting or registering a verified customer profile.' });
+    if ((saleType === 'Credit' || (saleType === 'Wholesale' && remainingBalance > 0)) && selectedCustomerId === 'walk-in') {
+      setNotice({ type: 'error', text: `${saleType} sales with unpaid balance require selecting or registering a dealer / customer profile.` });
       return;
     }
 
@@ -690,10 +767,17 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
 
                 <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between">
                   <div>
-                    <span className="text-[10px] text-slate-400 block">Retail Price</span>
-                    <span className="text-sm font-extrabold text-slate-900 font-mono">
-                      ₨ {p.retailPrice.toLocaleString()}
+                    <span className="text-[10px] text-slate-400 block">
+                      {saleType === 'Wholesale' ? 'Wholesale Rate' : 'Retail Price'}
                     </span>
+                    <span className="text-sm font-extrabold text-slate-900 font-mono">
+                      ₨ {(saleType === 'Wholesale' && p.wholesalePrice && p.wholesalePrice > 0 ? p.wholesalePrice : p.retailPrice).toLocaleString()}
+                    </span>
+                    {saleType === 'Wholesale' && p.wholesalePrice && p.wholesalePrice > 0 && (
+                      <span className="block text-[9px] text-slate-400 font-mono">
+                        Retail: ₨ {p.retailPrice.toLocaleString()}
+                      </span>
+                    )}
                   </div>
                   <button
                     disabled={!canAdd}
@@ -731,9 +815,12 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
         {/* Customer Selector */}
         <div className="p-3 border-b border-slate-100 bg-slate-50/40 space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-medium">Customer Profile</span>
+            <span className="text-slate-500 font-medium">Customer / Dealer Profile</span>
             <button
-              onClick={() => setShowNewCustomerModal(true)}
+              onClick={() => {
+                setNewCustType(saleType === 'Wholesale' ? 'Wholesale' : 'Retail');
+                setShowNewCustomerModal(true);
+              }}
               className="text-blue-600 hover:underline font-medium text-[11px]"
             >
               + New Customer
@@ -747,20 +834,62 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
             <option value="walk-in">Walk-in Cash Customer</option>
             {customers.map(c => (
               <option key={c.id} value={c.id}>
-                {c.name} ({c.phone}) - Bal: ₨ {c.currentBalance.toLocaleString()}
+                {c.name} ({c.phone}) [{c.customerType}] - Bal: ₨ {c.currentBalance.toLocaleString()}
               </option>
             ))}
           </select>
 
+          {/* Live Khata Balance & Quick Wasooli Box */}
+          {selectedCustomerObj && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-600">Previous Khata Balance:</span>
+                <span className={`font-mono font-bold ${selectedCustomerObj.currentBalance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  ₨ {selectedCustomerObj.currentBalance.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-600">Current Bill Due:</span>
+                <span className="font-mono font-bold text-slate-800">
+                  ₨ {remainingBalance.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-1 border-t border-indigo-200/80">
+                <span className="font-bold text-indigo-900">New Combined Khata:</span>
+                <span className="font-mono font-black text-indigo-950">
+                  ₨ {(selectedCustomerObj.currentBalance + remainingBalance).toLocaleString()}
+                </span>
+              </div>
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWasooliError(null);
+                    setWasooliAmount('');
+                    setWasooliNotes('');
+                    setShowWasooliModal(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs transition"
+                >
+                  <Wallet className="h-3 w-3" />
+                  <span>Wasooli / Receive Khata</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Sale Type Pills */}
-          <div className="grid grid-cols-3 gap-1 pt-1">
-            {(['Cash', 'Credit', 'Installment'] as const).map(type => (
+          <div className="grid grid-cols-4 gap-1 pt-1">
+            {(['Cash', 'Credit', 'Wholesale', 'Installment'] as const).map(type => (
               <button
                 key={type}
-                onClick={() => setSaleType(type)}
-                className={`py-1.5 rounded-lg text-xs font-semibold transition ${
+                type="button"
+                onClick={() => handleSaleTypeChange(type)}
+                className={`py-1.5 rounded-lg text-[11px] font-semibold transition ${
                   saleType === type
-                    ? 'bg-blue-600 text-white shadow-2xs'
+                    ? type === 'Wholesale'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'bg-blue-600 text-white shadow-2xs'
                     : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
                 }`}
               >
@@ -818,15 +947,15 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                   )}
 
                   {/* Qty & Price */}
-                  <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 text-xs">
-                    <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 text-xs">
+                    <div className="flex items-center gap-1.5">
                       <button
                         onClick={() => updateQuantity(item.productId, -1)}
                         className="h-6 w-6 flex items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
                       >
                         <Minus className="h-3 w-3" />
                       </button>
-                      <span className="font-bold text-slate-800 text-xs w-4 text-center">{item.quantity}</span>
+                      <span className="font-bold text-slate-800 text-xs w-5 text-center">{item.quantity}</span>
                       <button
                         onClick={() => updateQuantity(item.productId, 1)}
                         className="h-6 w-6 flex items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
@@ -834,8 +963,22 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                         <Plus className="h-3 w-3" />
                       </button>
                     </div>
-                    <div className="text-right font-mono">
-                      <span className="text-[10px] text-slate-400 block">₨ {item.unitPrice.toLocaleString()} each</span>
+                    <div className="flex items-center gap-2 font-mono">
+                      {(saleType === 'Wholesale' || saleType === 'Credit') ? (
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] text-slate-400">@</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={item.unitPrice || ''}
+                            onChange={e => updateUnitPrice(item.productId, Number(e.target.value))}
+                            title="Editable Unit Rate (PKR)"
+                            className="w-20 rounded-md border border-emerald-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">₨ {item.unitPrice.toLocaleString()} ea</span>
+                      )}
                       <span className="font-extrabold text-slate-900 text-xs">₨ {item.total.toLocaleString()}</span>
                     </div>
                   </div>
@@ -983,6 +1126,18 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                   className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
                 />
               </div>
+              <div>
+                <label className="block text-slate-600 mb-1">Customer / Account Type</label>
+                <select
+                  value={newCustType}
+                  onChange={e => setNewCustType(e.target.value as any)}
+                  className="w-full rounded-lg border border-slate-200 bg-white p-2 focus:outline-none focus:border-blue-600"
+                >
+                  <option value="Retail">Retail Customer</option>
+                  <option value="Wholesale">Wholesale Dealer</option>
+                  <option value="Credit">Credit Account</option>
+                </select>
+              </div>
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
@@ -996,6 +1151,105 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                   className="flex-1 rounded-lg bg-blue-600 py-2 font-bold text-white hover:bg-blue-700"
                 >
                   Save & Select
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Khata Wasooli Modal */}
+      {showWasooliModal && selectedCustomerObj && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs no-print">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Wallet className="h-4 w-4 text-emerald-600" />
+                <h4 className="text-sm font-bold text-slate-900">Receive Khata Payment (Wasooli)</h4>
+              </div>
+              <button onClick={() => setShowWasooliModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Customer / Dealer:</span>
+                <span className="font-bold text-slate-900">{selectedCustomerObj.name}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Current Khata Balance:</span>
+                <span className="font-mono font-bold text-rose-700">₨ {selectedCustomerObj.currentBalance.toLocaleString()}</span>
+              </div>
+            </div>
+
+            {wasooliError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                <span>{wasooliError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleReceiveWasooli} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Amount Received (₨) *</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={wasooliAmount}
+                  onChange={e => setWasooliAmount(e.target.value)}
+                  placeholder="Enter partial or full lump-sum amount..."
+                  className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-bold text-sm focus:border-emerald-600 focus:outline-none"
+                />
+                {selectedCustomerObj.currentBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setWasooliAmount(String(selectedCustomerObj.currentBalance))}
+                    className="mt-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    Fill Full Balance (₨ {selectedCustomerObj.currentBalance.toLocaleString()})
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Payment Mode *</label>
+                <select
+                  value={wasooliMethod}
+                  onChange={e => setWasooliMethod(e.target.value as any)}
+                  className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
+                >
+                  <option value="Cash">Cash Drawer (Cash in Hand)</option>
+                  <option value="Bank">Meezan Bank Online / Transfer</option>
+                  <option value="Cheque">Cheque</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Notes / Slip Ref</label>
+                <input
+                  type="text"
+                  value={wasooliNotes}
+                  onChange={e => setWasooliNotes(e.target.value)}
+                  placeholder="e.g. Partial dealer recovery via cash"
+                  className="w-full rounded-xl border border-slate-200 p-2.5"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowWasooliModal(false)}
+                  className="flex-1 rounded-xl border border-slate-200 py-2 font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-2 font-bold text-white shadow-sm"
+                >
+                  Post Wasooli Receipt
                 </button>
               </div>
             </form>

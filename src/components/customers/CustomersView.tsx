@@ -2,10 +2,10 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Users, Plus, Search, Phone, FileText, 
   Calendar, CreditCard, X, Printer, ArrowRight,
-  FileSpreadsheet, Upload, Download
+  FileSpreadsheet, Upload, Download, Wallet, CheckCircle2, AlertCircle
 } from 'lucide-react';
 import { 
-  getCustomers, saveCustomer, getSales, 
+  getCustomers, saveCustomer, getSales, recordCustomerKhataPayment,
   getInstallmentAccounts, getCustomerLedgerEntries, getSettings, subscribeToDatabase 
 } from '../../services/storage';
 import { Customer } from '../../types/erp';
@@ -33,13 +33,21 @@ export const CustomersView: React.FC = () => {
   const settings = getSettings();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'All' | 'Retail' | 'Installment' | 'Credit'>('All');
+  const [typeFilter, setTypeFilter] = useState<'All' | 'Retail' | 'Wholesale' | 'Installment' | 'Credit'>('All');
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [profileTab, setProfileTab] = useState<'Overview' | 'Sales' | 'Installments' | 'Ledger'>('Overview');
+
+  // Khata Wasooli Modal
+  const [wasooliCustomer, setWasooliCustomer] = useState<Customer | null>(null);
+  const [wasooliAmount, setWasooliAmount] = useState<string>('');
+  const [wasooliMethod, setWasooliMethod] = useState<'Cash' | 'Bank' | 'Cheque'>('Cash');
+  const [wasooliNotes, setWasooliNotes] = useState('');
+  const [wasooliError, setWasooliError] = useState<string | null>(null);
 
   // New Customer Form
   const [name, setName] = useState('');
@@ -50,7 +58,7 @@ export const CustomersView: React.FC = () => {
   const [address, setAddress] = useState('');
   const [city, setCity] = useState('Lahore');
   const [creditLimit, setCreditLimit] = useState(200000);
-  const [customerType, setCustomerType] = useState<'Retail' | 'Installment' | 'Credit'>('Retail');
+  const [customerType, setCustomerType] = useState<'Retail' | 'Wholesale' | 'Installment' | 'Credit'>('Retail');
 
   const filteredCustomers = useMemo(() => {
     return customers.filter(c => {
@@ -98,6 +106,45 @@ export const CustomersView: React.FC = () => {
     setWhatsapp('');
     setCnic('');
     setAddress('');
+  };
+
+  const openWasooliModal = (cust: Customer) => {
+    setWasooliCustomer(cust);
+    setWasooliAmount('');
+    setWasooliMethod('Cash');
+    setWasooliNotes('');
+    setWasooliError(null);
+  };
+
+  const handleConfirmWasooli = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!wasooliCustomer) return;
+    setWasooliError(null);
+    const amt = Number(wasooliAmount);
+    if (!amt || amt <= 0) {
+      setWasooliError('Please enter a valid Wasooli amount greater than 0.');
+      return;
+    }
+    try {
+      const res = recordCustomerKhataPayment({
+        customerId: wasooliCustomer.id,
+        amount: amt,
+        paymentMethod: wasooliMethod,
+        notes: wasooliNotes.trim() || undefined,
+      });
+      const updatedList = [...getCustomers()];
+      setCustomers(updatedList);
+      if (selectedCustomer?.id === wasooliCustomer.id) {
+        setSelectedCustomer(res.updatedCustomer);
+      }
+      setWasooliCustomer(null);
+      setNotice({
+        type: 'success',
+        text: `Wasooli #${res.voucher.voucherNumber} received (₨ ${amt.toLocaleString()} via ${wasooliMethod}) from ${wasooliCustomer.name}. Remaining Khata: ₨ ${res.updatedCustomer.currentBalance.toLocaleString()}.`,
+      });
+    } catch (err: any) {
+      setWasooliError(err?.message || 'Could not record Wasooli payment.');
+    }
   };
 
   // Profile data for selected customer
@@ -172,14 +219,26 @@ export const CustomersView: React.FC = () => {
         </div>
       </div>
 
+      {notice && (
+        <div className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+          notice.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+        }`}>
+          <div className="flex items-center gap-2">
+            {notice.type === 'error' ? <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" /> : <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />}
+            <span>{notice.text}</span>
+          </div>
+          <button onClick={() => setNotice(null)} className="text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
+        </div>
+      )}
+
       {/* Filter & Search */}
       <div className="rounded-2xl bg-white p-4 border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-semibold text-slate-600">
-          {(['All', 'Retail', 'Installment', 'Credit'] as const).map(tab => (
+          {(['All', 'Retail', 'Wholesale', 'Installment', 'Credit'] as const).map(tab => (
             <button
               key={tab}
               onClick={() => setTypeFilter(tab)}
-              className={`px-3 py-1.5 rounded-xl transition ${
+              className={`px-3 py-1.5 rounded-xl transition shrink-0 ${
                 typeFilter === tab ? 'bg-blue-600 text-white shadow-2xs' : 'bg-slate-100 hover:bg-slate-200'
               }`}
             >
@@ -236,11 +295,34 @@ export const CustomersView: React.FC = () => {
                     </span>
                   </td>
                   <td className="py-3.5 px-4 text-center">
-                    <Badge variant={c.customerType === 'Installment' ? 'purple' : c.customerType === 'Credit' ? 'warning' : 'neutral'} size="sm">
+                    <Badge
+                      variant={
+                        c.customerType === 'Wholesale'
+                          ? 'success'
+                          : c.customerType === 'Installment'
+                          ? 'purple'
+                          : c.customerType === 'Credit'
+                          ? 'warning'
+                          : 'neutral'
+                      }
+                      size="sm"
+                    >
                       {c.customerType}
                     </Badge>
                   </td>
-                  <td className="py-3.5 px-4 text-right">
+                  <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                    <button
+                      onClick={() => openWasooliModal(c)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold text-[11px] transition ${
+                        c.currentBalance > 0
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
+                          : 'border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                      }`}
+                      title="Receive Khata Payment (Wasooli)"
+                    >
+                      <Wallet className="h-3 w-3" />
+                      <span>Wasooli</span>
+                    </button>
                     <button
                       onClick={() => { setSelectedCustomer(c); setProfileTab('Overview'); }}
                       className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-[11px]"
@@ -335,8 +417,9 @@ export const CustomersView: React.FC = () => {
                     className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
                   >
                     <option value="Retail">Retail Walk-in</option>
+                    <option value="Wholesale">Wholesale Dealer</option>
                     <option value="Installment">Installment Buyer</option>
-                    <option value="Credit">Wholesale / Credit</option>
+                    <option value="Credit">Credit / Khata Account</option>
                   </select>
                 </div>
               </div>
@@ -411,9 +494,18 @@ export const CustomersView: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <button onClick={() => setSelectedCustomer(null)} className="text-slate-400 hover:text-slate-600">
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => openWasooliModal(selectedCustomer)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-2xs"
+                >
+                  <Wallet className="h-3.5 w-3.5" />
+                  <span>Receive Khata (Wasooli)</span>
+                </button>
+                <button onClick={() => setSelectedCustomer(null)} className="text-slate-400 hover:text-slate-600">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             {/* Profile Navigation Tabs */}
@@ -534,6 +626,109 @@ export const CustomersView: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Receive Khata Payment (Wasooli) Modal */}
+      {wasooliCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Wallet className="h-4 w-4 text-emerald-600" />
+                <h3 className="text-sm font-bold text-slate-900">Receive Khata Payment (Wasooli)</h3>
+              </div>
+              <button onClick={() => setWasooliCustomer(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Customer / Dealer:</span>
+                <span className="font-bold text-slate-900">{wasooliCustomer.name}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Phone:</span>
+                <span className="font-mono text-slate-700">{wasooliCustomer.phone}</span>
+              </div>
+              <div className="flex justify-between pt-1 border-t border-slate-200">
+                <span className="font-semibold text-slate-700">Current Khata Balance Due:</span>
+                <span className="font-mono font-bold text-rose-700">₨ {wasooliCustomer.currentBalance.toLocaleString()}</span>
+              </div>
+            </div>
+
+            {wasooliError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                <span>{wasooliError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmWasooli} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Amount Received (₨) *</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={wasooliAmount}
+                  onChange={e => setWasooliAmount(e.target.value)}
+                  placeholder="Enter partial or full lump-sum amount..."
+                  className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-bold text-sm focus:outline-none focus:border-emerald-600"
+                />
+                {wasooliCustomer.currentBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setWasooliAmount(String(wasooliCustomer.currentBalance))}
+                    className="mt-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    Fill Full Balance (₨ {wasooliCustomer.currentBalance.toLocaleString()})
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Payment Mode *</label>
+                <select
+                  value={wasooliMethod}
+                  onChange={e => setWasooliMethod(e.target.value as any)}
+                  className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
+                >
+                  <option value="Cash">Cash Drawer (Cash in Hand)</option>
+                  <option value="Bank">Meezan Bank Online / Transfer</option>
+                  <option value="Cheque">Cheque</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Notes / Reference</label>
+                <input
+                  type="text"
+                  value={wasooliNotes}
+                  onChange={e => setWasooliNotes(e.target.value)}
+                  placeholder="e.g. Wholesale dealer partial khata payment"
+                  className="w-full rounded-xl border border-slate-200 p-2.5"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setWasooliCustomer(null)}
+                  className="flex-1 rounded-xl border border-slate-200 py-2.5 font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-2.5 font-bold text-white shadow-sm"
+                >
+                  Confirm & Post Wasooli
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

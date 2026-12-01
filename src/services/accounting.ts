@@ -10,6 +10,8 @@ import type {
   VoucherEntry,
 } from '../types/erp';
 
+import { sanitizeDocId } from './firestoreSync';
+
 export const ACCOUNT_IDS = {
   CASH: 'ACC-101',
   MEEZAN_BANK: 'ACC-102',
@@ -26,6 +28,7 @@ export const ACCOUNT_IDS = {
   MARKUP_INCOME: 'ACC-402',
   COGS: 'ACC-501',
   FREIGHT_EXPENSE: 'ACC-505',
+  DAILY_EXPENSES: 'ACC-506',
 } as const;
 
 export function roundMoney(value: number): number {
@@ -135,7 +138,7 @@ export function buildSalesVoucher(sale: SalesInvoice, createdBy: string, uid: st
   }
 
   return {
-    id: `VCH-SALE-${sale.invoiceNumber}`,
+    id: sanitizeDocId(`VCH-SALE-${sale.invoiceNumber}`),
     voucherNumber: `JV-${sale.invoiceNumber}`,
     voucherType: paid === total ? 'Receive Voucher' : 'Journal Voucher',
     date: sale.date,
@@ -203,7 +206,7 @@ export function buildSalesReturnVoucher(ret: SalesReturn, cogsRestoreAmount: num
   }
 
   return {
-    id: `VCH-SRTN-${ret.returnNumber}`,
+    id: sanitizeDocId(`VCH-SRTN-${ret.returnNumber}`),
     voucherNumber: `JV-${ret.returnNumber}`,
     voucherType: ret.refundMethod === 'Credit Note' ? 'Journal Voucher' : 'Payment Voucher',
     date: ret.date,
@@ -268,7 +271,7 @@ export function buildPurchaseVoucher(purchase: PurchaseInvoice, createdBy: strin
   }
 
   return {
-    id: `VCH-PUR-${purchase.invoiceNumber}`,
+    id: sanitizeDocId(`VCH-PUR-${purchase.invoiceNumber}`),
     voucherNumber: `PV-${purchase.invoiceNumber}`,
     voucherType: paid > 0 ? 'Payment Voucher' : 'Journal Voucher',
     date: purchase.date,
@@ -318,7 +321,7 @@ export function buildPurchaseReturnVoucher(ret: PurchaseReturn, createdBy: strin
   });
 
   return {
-    id: `VCH-PRTN-${ret.returnNumber}`,
+    id: sanitizeDocId(`VCH-PRTN-${ret.returnNumber}`),
     voucherNumber: `JV-${ret.returnNumber}`,
     voucherType: ret.refundMethod === 'Deduct Payable' ? 'Journal Voucher' : 'Receive Voucher',
     date: ret.date,
@@ -382,7 +385,7 @@ export function buildInstallmentCreationVoucher(account: InstallmentAccount, cre
   }
 
   return {
-    id: `VCH-INST-${account.accountNumber}`,
+    id: sanitizeDocId(`VCH-INST-${account.accountNumber}`),
     voucherNumber: `JV-${account.accountNumber}`,
     voucherType: 'Journal Voucher',
     date: account.startDate,
@@ -411,7 +414,7 @@ export function buildInstallmentReceiptVoucher(
   const amt = roundMoney(amount);
   const target = resolveCashOrBankAccount(paymentMethod);
   return {
-    id: `VCH-${receiptNo}`,
+    id: sanitizeDocId(`VCH-${receiptNo}`),
     voucherNumber: receiptNo,
     voucherType: 'Receive Voucher',
     date: new Date().toISOString().split('T')[0],
@@ -471,7 +474,7 @@ export function buildChequeClearanceVoucher(
         ];
 
   return {
-    id: `VCH-CHQ-${cheque.id}`,
+    id: sanitizeDocId(`VCH-CHQ-${cheque.id}`),
     voucherNumber: `CHQ-${cheque.chequeNumber}`,
     voucherType: cheque.type === 'Received' ? 'Receive Voucher' : 'Payment Voucher',
     date: clearanceDate,
@@ -516,7 +519,7 @@ export function buildChequeBounceVoucher(
         ];
 
   return {
-    id: `VCH-BNC-${cheque.id}-${Date.now().toString().slice(-4)}`,
+    id: sanitizeDocId(`VCH-BNC-${cheque.id}-${Date.now().toString().slice(-4)}`),
     voucherNumber: `BNC-${cheque.chequeNumber}`,
     voucherType: 'Journal Voucher',
     date: bounceDate,
@@ -549,7 +552,7 @@ export function buildReversalVoucher(
   }));
 
   return {
-    id: `REV-${original.id}-${Date.now().toString().slice(-4)}`.slice(0, 128),
+    id: sanitizeDocId(`REV-${original.id}-${Date.now().toString().slice(-4)}`).slice(0, 128),
     voucherNumber: `REV-${original.voucherNumber}`.slice(0, 64),
     voucherType: 'Journal Voucher',
     date: new Date().toISOString().split('T')[0],
@@ -566,4 +569,98 @@ export function buildReversalVoucher(
     sourceRef: `REV-${original.id}`,
   };
 }
+
+export function buildCustomerWasooliVoucher(params: {
+  receiptNumber: string;
+  customerId: string;
+  customerName: string;
+  amount: number;
+  paymentMethod: 'Cash' | 'Bank' | 'Cheque';
+  date: string;
+  notes?: string;
+  createdBy: string;
+  uid: string;
+}): Omit<Voucher, 'id'> & { id: string; createdByUid: string } {
+  const amt = roundMoney(params.amount);
+  const target = resolveCashOrBankAccount(params.paymentMethod);
+  return {
+    id: sanitizeDocId(`VCH-${params.receiptNumber}`),
+    voucherNumber: params.receiptNumber,
+    voucherType: 'Receive Voucher',
+    date: params.date,
+    partyType: 'Customer',
+    partyId: params.customerId,
+    partyName: params.customerName,
+    amount: amt,
+    paymentMethod: params.paymentMethod,
+    entries: [
+      {
+        accountId: target.id,
+        accountName: target.name,
+        debit: amt,
+        credit: 0,
+        narration: `Khata recovery (Wasooli) received via ${params.paymentMethod}`,
+      },
+      {
+        accountId: ACCOUNT_IDS.ACCOUNTS_RECEIVABLE,
+        accountName: 'Accounts Receivable (Customers)',
+        debit: 0,
+        credit: amt,
+        narration: `Khata payment credited to ${params.customerName}`,
+      },
+    ],
+    narration: (params.notes?.trim()
+      ? `Khata Wasooli (${params.receiptNumber}) from ${params.customerName}: ${params.notes.trim()}`
+      : `Khata Wasooli (${params.receiptNumber}) received from ${params.customerName}`).slice(0, 495),
+    createdBy: params.createdBy,
+    createdByUid: params.uid,
+    status: 'Posted',
+  };
+}
+
+export function buildDailyExpenseVoucher(params: {
+  voucherNumber: string;
+  expenseAccountId: string;
+  expenseAccountName: string;
+  amount: number;
+  paymentMethod: 'Cash' | 'Bank';
+  date: string;
+  description: string;
+  createdBy: string;
+  uid: string;
+}): Omit<Voucher, 'id'> & { id: string; createdByUid: string } {
+  const amt = roundMoney(params.amount);
+  const target = resolveCashOrBankAccount(params.paymentMethod);
+  return {
+    id: sanitizeDocId(`VCH-${params.voucherNumber}`),
+    voucherNumber: params.voucherNumber,
+    voucherType: 'Payment Voucher',
+    date: params.date,
+    partyType: 'Expense',
+    partyName: params.description.slice(0, 175),
+    amount: amt,
+    paymentMethod: params.paymentMethod,
+    entries: [
+      {
+        accountId: params.expenseAccountId,
+        accountName: params.expenseAccountName,
+        debit: amt,
+        credit: 0,
+        narration: params.description.slice(0, 240),
+      },
+      {
+        accountId: target.id,
+        accountName: target.name,
+        debit: 0,
+        credit: amt,
+        narration: `Paid via ${params.paymentMethod === 'Bank' ? 'Bank Account' : 'Cash in Hand'}`,
+      },
+    ],
+    narration: `Daily Shop Expense: ${params.description}`.slice(0, 495),
+    createdBy: params.createdBy,
+    createdByUid: params.uid,
+    status: 'Posted',
+  };
+}
+
 
