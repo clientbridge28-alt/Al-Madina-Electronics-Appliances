@@ -3,7 +3,7 @@ import {
   TrendingUp, TrendingDown, ShoppingBag, CreditCard, 
   Package, AlertTriangle, UserPlus, DollarSign,
   UserCheck, Clock, PlusCircle, Database,
-  ArrowUpRight, ArrowDownRight, Award, BarChart3
+  ArrowUpRight, ArrowDownRight, Award, BarChart3, Wallet, Receipt, X, CheckCircle2, AlertCircle
 } from 'lucide-react';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis,
@@ -13,8 +13,10 @@ import {
   getSales, getPurchases, getProducts, getCustomers, 
   getSuppliers, getInstallmentAccounts, getAttendance, 
   getVisitors, checkOutVisitor, getActiveUser, getSettings,
+  getChartOfAccounts, recordDailyShopExpense,
   subscribeToDatabase
 } from '../../services/storage';
+import { ACCOUNT_IDS } from '../../services/accounting';
 
 interface DashboardViewProps {
   onNavigate: (module: string) => void;
@@ -39,8 +41,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const installments = getInstallmentAccounts();
   const attendance = getAttendance();
   const visitors = getVisitors();
+  const accounts = getChartOfAccounts();
   const settings = getSettings();
   const currentUser = getActiveUser();
+
+  // Live Cash in Hand (ACC-101) & Daily Shop Expenses (ACC-506)
+  const cashInHandAccount = accounts.find(a => a.id === 'ACC-101');
+  const cashInHandBalance = cashInHandAccount?.currentBalance || 0;
+  const dailyShopExpensesTotal = accounts.find(a => a.id === 'ACC-506')?.currentBalance || 0;
+
+  // Quick Daily Shop Expense modal state
+  const [showExpenseModal, setShowExpenseModal] = useState(false);
+  const [expCategory, setExpCategory] = useState('Chai / Tea & Refreshment');
+  const [expAmount, setExpAmount] = useState<string>('');
+  const [expMethod, setExpMethod] = useState<'Cash' | 'Bank'>('Cash');
+  const [expNotes, setExpNotes] = useState('');
+  const [expError, setExpError] = useState<string | null>(null);
+  const [expNotice, setExpNotice] = useState<string | null>(null);
+
+  const handleSaveQuickExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    setExpError(null);
+    const amt = Number(expAmount);
+    if (!amt || amt <= 0) {
+      setExpError('Please enter a valid expense amount greater than 0.');
+      return;
+    }
+    try {
+      const desc = expNotes.trim() ? `${expCategory} — ${expNotes.trim()}` : expCategory;
+      const voucher = recordDailyShopExpense({
+        expenseAccountId: ACCOUNT_IDS.DAILY_EXPENSES,
+        amount: amt,
+        paymentMethod: expMethod,
+        description: desc,
+      });
+      setShowExpenseModal(false);
+      setExpAmount('');
+      setExpNotes('');
+      setExpNotice(
+        `Expense #${voucher.voucherNumber} (${desc} — ₨ ${amt.toLocaleString()}) deducted from ${expMethod === 'Cash' ? 'Cash in Hand' : 'Meezan Bank'}.`
+      );
+    } catch (err: any) {
+      setExpError(err?.message || 'Could not record shop expense.');
+    }
+  };
 
   // Calculations
   const todayStr = new Date().toISOString().split('T')[0];
@@ -208,14 +252,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <button
+            onClick={() => {
+              setExpError(null);
+              setExpAmount('');
+              setExpNotes('');
+              setShowExpenseModal(true);
+            }}
+            className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 px-3 py-2 text-xs font-bold text-rose-800 transition whitespace-nowrap shrink-0"
+          >
+            <Receipt className="h-4 w-4" />
+            <span>+ Daily Expense</span>
+          </button>
+
+          <button
             onClick={onOpenQuickSale}
-            className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition active:scale-98"
+            className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition active:scale-98 whitespace-nowrap shrink-0"
           >
             <ShoppingBag className="h-4 w-4" />
             <span>POS Sale</span>
           </button>
         </div>
       </div>
+
+      {expNotice && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-center justify-between">
+          <div className="flex items-center gap-2 font-medium">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <span>{expNotice}</span>
+          </div>
+          <button onClick={() => setExpNotice(null)} className="text-emerald-700 hover:text-emerald-900">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Empty Database Production Banner (Required by Part 2) */}
       {isEmptyDatabase && (
@@ -292,20 +361,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Card 2: Cash Collected */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2">
+        {/* Card 2: Cash in Hand (Live Showroom Drawer ACC-101) */}
+        <div
+          onClick={() => onNavigate('accounting')}
+          className="p-4 rounded-2xl bg-white border border-emerald-200 shadow-2xs space-y-2 cursor-pointer hover:border-emerald-400 transition"
+          title="Click to open Cash in Hand & Daily Shop Expenses"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Cash Received</span>
+            <span className="text-xs font-semibold text-emerald-800 uppercase tracking-wider">Cash in Hand (Drawer)</span>
             <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
-              <DollarSign className="h-4 w-4" />
+              <Wallet className="h-4 w-4" />
             </div>
           </div>
           <div>
-            <p className="text-2xl font-black text-slate-900 font-mono tracking-tight">
-              ₨ {todayCashReceived.toLocaleString()}
+            <p className="text-2xl font-black text-emerald-800 font-mono tabular-nums tracking-tight">
+              ₨ {cashInHandBalance.toLocaleString()}
             </p>
-            <div className="flex items-center gap-1.5 text-xs mt-1 text-slate-500">
-              <span>Drawer cash & bank collection</span>
+            <div className="flex items-center justify-between text-[11px] mt-1 text-slate-500">
+              <span>Today In: ₨ {todayCashReceived.toLocaleString()}</span>
+              <span className="text-rose-700 font-mono font-semibold">
+                Kharch: ₨ {dailyShopExpensesTotal.toLocaleString()}
+              </span>
             </div>
           </div>
         </div>
@@ -703,6 +779,104 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Quick Daily Shop Expense Modal (Chai / Baraf / Refreshments) */}
+      {showExpenseModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-rose-600" />
+                <h3 className="text-sm font-bold text-slate-900">Record Daily Shop Expense (Kharch)</h3>
+              </div>
+              <button onClick={() => setShowExpenseModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-center justify-between text-xs">
+              <span className="font-semibold text-emerald-900">Available Cash in Hand:</span>
+              <span className="font-mono font-black text-emerald-900">₨ {cashInHandBalance.toLocaleString()}</span>
+            </div>
+
+            {expError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                <span>{expError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveQuickExpense} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Expense Item / Category *</label>
+                <select
+                  value={expCategory}
+                  onChange={e => setExpCategory(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
+                >
+                  <option value="Chai / Tea & Refreshment">Chai / Tea & Refreshment</option>
+                  <option value="Baraf / Ice & Drinking Water">Baraf / Ice & Drinking Water</option>
+                  <option value="Staff Lunch / Nashta">Staff Lunch / Nashta</option>
+                  <option value="Showroom Cleaning / Sweeper">Showroom Cleaning / Sweeper</option>
+                  <option value="Generator Fuel / Petrol">Generator Fuel / Petrol</option>
+                  <option value="Local Loader / Rickshaw Fare">Local Loader / Rickshaw Fare</option>
+                  <option value="Stationery / Print / Misc">Stationery / Print / Misc</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Amount (₨) *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={expAmount}
+                    onChange={e => setExpAmount(e.target.value)}
+                    placeholder="e.g. 350"
+                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Paid From *</label>
+                  <select
+                    value={expMethod}
+                    onChange={e => setExpMethod(e.target.value as any)}
+                    className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
+                  >
+                    <option value="Cash">Cash in Hand (Drawer)</option>
+                    <option value="Bank">Meezan Bank</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Notes</label>
+                <input
+                  type="text"
+                  value={expNotes}
+                  onChange={e => setExpNotes(e.target.value)}
+                  placeholder="Optional details (e.g. Morning chai & baraf)"
+                  className="w-full rounded-xl border border-slate-200 p-2.5"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowExpenseModal(false)}
+                  className="flex-1 rounded-xl border border-slate-200 py-2 font-medium text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-rose-600 hover:bg-rose-700 py-2 font-bold text-white"
+                >
+                  Record Expense
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

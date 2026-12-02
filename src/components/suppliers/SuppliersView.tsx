@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Truck, Plus, Search, Phone, FileText, X, Printer, DollarSign } from 'lucide-react';
+import { Truck, Plus, Search, Phone, FileText, X, Printer, DollarSign, Edit3 } from 'lucide-react';
 import { getSuppliers, saveSupplier, getSupplierLedgerEntries, createVoucher, subscribeToDatabase } from '../../services/storage';
 import { Supplier } from '../../types/erp';
 import { Badge } from '../common/Badge';
@@ -15,15 +15,17 @@ export const SuppliersView: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
   const [showPayModal, setShowPayModal] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
 
-  // New Supplier Form
+  // New / Edit Supplier Form
   const [companyName, setCompanyName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
+  const [city, setCity] = useState('Lahore');
   const [ntn, setNtn] = useState('');
   const [paymentTerms, setPaymentTerms] = useState('30 Days Credit');
 
@@ -35,27 +37,55 @@ export const SuppliersView: React.FC = () => {
   const totalPayables = useMemo(() => 
     suppliers.reduce((sum, s) => sum + s.currentBalance, 0), [suppliers]);
 
+  const openAddSupplierModal = () => {
+    setEditingSupplier(null);
+    setCompanyName('');
+    setContactPerson('');
+    setPhone('');
+    setEmail('');
+    setAddress('');
+    setCity('Lahore');
+    setNtn('');
+    setPaymentTerms('30 Days Credit');
+    setShowAddModal(true);
+  };
+
+  const openEditSupplierModal = (s: Supplier) => {
+    setEditingSupplier(s);
+    setCompanyName(s.companyName);
+    setContactPerson(s.contactPerson || '');
+    setPhone(s.phone || '');
+    setEmail(s.email || '');
+    setAddress(s.address || '');
+    setCity(s.city || 'Lahore');
+    setNtn(s.ntn || '');
+    setPaymentTerms(s.paymentTerms || '30 Days Credit');
+    setShowAddModal(true);
+  };
+
   const handleSaveSupplier = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!companyName || !phone) return;
+    if (!companyName.trim() || !phone.trim()) return;
 
-    const newSupp: Supplier = {
-      id: `SUP-${Date.now().toString().slice(-4)}`,
-      companyName,
-      contactPerson,
-      phone,
-      email,
-      address,
-      city: 'Lahore',
-      ntn,
-      openingBalance: 0,
-      currentBalance: 0,
-      paymentTerms,
-      createdAt: new Date().toISOString().split('T')[0]
+    const payload: Supplier = {
+      ...(editingSupplier || {}),
+      id: editingSupplier ? editingSupplier.id : `SUP-${Date.now().toString().slice(-4)}`,
+      companyName: companyName.trim(),
+      contactPerson: contactPerson.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      address: address.trim(),
+      city: city.trim() || 'Lahore',
+      ntn: ntn.trim(),
+      openingBalance: editingSupplier ? editingSupplier.openingBalance : 0,
+      currentBalance: editingSupplier ? editingSupplier.currentBalance : 0,
+      paymentTerms: paymentTerms.trim() || '30 Days Credit',
+      createdAt: editingSupplier ? editingSupplier.createdAt : new Date().toISOString().split('T')[0]
     };
 
-    saveSupplier(newSupp);
+    saveSupplier(payload);
     setSuppliers(getSuppliers());
+    setEditingSupplier(null);
     setShowAddModal(false);
   };
 
@@ -122,7 +152,7 @@ export const SuppliersView: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setShowAddModal(true)}
+          onClick={openAddSupplierModal}
           className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-98 shrink-0"
         >
           <Plus className="h-4 w-4" />
@@ -195,6 +225,14 @@ export const SuppliersView: React.FC = () => {
                   <td className="py-3.5 px-4 text-right">
                     <div className="flex items-center justify-end gap-1.5">
                       <button
+                        onClick={() => openEditSupplierModal(s)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-[11px]"
+                        title="Edit Supplier Phone & Address"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                        <span>Edit</span>
+                      </button>
+                      <button
                         onClick={() => { setSelectedSupplier(s); setPayAmount(Math.min(s.currentBalance, 100000)); setShowPayModal(true); }}
                         className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-semibold text-[11px]"
                       >
@@ -215,11 +253,18 @@ export const SuppliersView: React.FC = () => {
         </div>
       </div>
 
-      {/* Add Supplier Modal */}
+      {/* Add / Edit Supplier Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">Add New Supplier / Distributor</h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                {editingSupplier ? `Edit Supplier (${editingSupplier.companyName})` : 'Add New Supplier / Distributor'}
+              </h3>
+              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <form onSubmit={handleSaveSupplier} className="space-y-3 text-xs">
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">Company / Brand Name *</label>
@@ -268,15 +313,27 @@ export const SuppliersView: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-semibold mb-1">Warehouse / Depot Address</label>
-                <input
-                  type="text"
-                  value={address}
-                  onChange={e => setAddress(e.target.value)}
-                  placeholder="e.g. Multan Road Hub, Lahore"
-                  className="w-full rounded-xl border border-slate-200 p-2.5"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Warehouse / Depot Address</label>
+                  <input
+                    type="text"
+                    value={address}
+                    onChange={e => setAddress(e.target.value)}
+                    placeholder="e.g. Multan Road Hub, Lahore"
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">City</label>
+                  <input
+                    type="text"
+                    value={city}
+                    onChange={e => setCity(e.target.value)}
+                    placeholder="Lahore"
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
               </div>
 
               <div>

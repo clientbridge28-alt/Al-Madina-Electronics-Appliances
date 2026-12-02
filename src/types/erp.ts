@@ -34,6 +34,8 @@ export interface Customer {
   email?: string;
   address: string;
   city: string;
+  locationSector?: string;
+  subArea?: string;
   openingBalance: number;
   currentBalance: number; // Positive = Receivable from customer
   creditLimit: number;
@@ -396,6 +398,7 @@ export interface InstallmentAccount {
   status: 'Active' | 'Completed' | 'Overdue' | 'Defaulted' | 'Closed Early';
   schedule: InstallmentScheduleItem[];
   notes?: string;
+  updatedAt?: string;
 }
 
 export interface InstallmentCommitment {

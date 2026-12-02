@@ -16,6 +16,7 @@ import {
   getCashFlowStatement,
   getInventoryReportsData,
   getInstallmentReportsData,
+  getUnpaidOverdueMonthsCount,
   subscribeToDatabase,
 } from '../../services/storage';
 import {
@@ -138,6 +139,8 @@ export const ReportsView: React.FC = () => {
   const [endDate, setEndDate] = useState('');
   const [monthYear, setMonthYear] = useState(new Date().toISOString().slice(0, 7));
   const [asOfDate, setAsOfDate] = useState(new Date().toISOString().split('T')[0]);
+  const [instPendingMonths, setInstPendingMonths] = useState<number>(0);
+  const [instSubAreaFilter, setInstSubAreaFilter] = useState<string>('All');
 
   const totalSalesRevenue = sales.filter(s => s.status !== 'Returned').reduce((sum, s) => sum + s.grandTotal, 0);
   const totalCostOfGoodsSold = sales
@@ -164,8 +167,39 @@ export const ReportsView: React.FC = () => {
   const inventoryReportsData = useMemo(() => getInventoryReportsData(), [products, sales.length]);
   const installmentReportsData = useMemo(() => getInstallmentReportsData(asOfDate), [installments, asOfDate]);
 
+  const availableInstSubAreas = useMemo(() => {
+    const set = new Set<string>();
+    installments.forEach(a => {
+      if (a.subArea?.trim()) set.add(a.subArea.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [installments]);
+
   const activeInventoryDataset = (inventoryReportsData[selectedInvReport] || []) as Record<string, any>[];
-  const activeInstallmentDataset = (installmentReportsData[selectedInstReport] || []) as Record<string, any>[];
+  const rawInstallmentDataset = (installmentReportsData[selectedInstReport] || []) as Record<string, any>[];
+  const activeInstallmentDataset = useMemo(() => {
+    if (instPendingMonths <= 0 && instSubAreaFilter === 'All') return rawInstallmentDataset;
+
+    const matchingAccountNumbers = new Set(
+      installments
+        .filter(a => {
+          const matchSub =
+            instSubAreaFilter === 'All' ||
+            (a.subArea || '').trim().toLowerCase() === instSubAreaFilter.trim().toLowerCase();
+          const matchPending =
+            instPendingMonths <= 0 || getUnpaidOverdueMonthsCount(a, asOfDate) >= instPendingMonths;
+          return matchSub && matchPending;
+        })
+        .map(a => a.accountNumber)
+    );
+
+    return rawInstallmentDataset.filter(row => {
+      if (typeof row.accountNumber === 'string') {
+        return matchingAccountNumbers.has(row.accountNumber);
+      }
+      return true;
+    });
+  }, [rawInstallmentDataset, installments, instPendingMonths, instSubAreaFilter, asOfDate]);
 
   const handleExportExcel = () => {
     if (reportType === 'Sales') exportSalesToExcel(sales);
@@ -852,6 +886,32 @@ export const ReportsView: React.FC = () => {
                 onChange={e => setAsOfDate(e.target.value)}
                 className="rounded-xl border border-slate-200 p-2"
               />
+              <label className="font-bold text-slate-700">Pending Months:</label>
+              <select
+                value={instPendingMonths}
+                onChange={e => setInstPendingMonths(Number(e.target.value))}
+                className="rounded-xl border border-slate-200 bg-white p-2 font-semibold text-slate-800"
+              >
+                <option value={0}>All Months</option>
+                <option value={2}>2+ Months Pending</option>
+                <option value={3}>3+ Months Pending</option>
+                <option value={4}>4+ Months Pending</option>
+                <option value={6}>6+ Months Pending</option>
+                <option value={8}>8+ Months Pending</option>
+              </select>
+              <label className="font-bold text-slate-700">Block / Sub-Area:</label>
+              <select
+                value={instSubAreaFilter}
+                onChange={e => setInstSubAreaFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white p-2 font-semibold text-slate-800"
+              >
+                <option value="All">All Blocks</option>
+                {availableInstSubAreas.map(sa => (
+                  <option key={sa} value={sa}>
+                    {sa}
+                  </option>
+                ))}
+              </select>
             </div>
             <span className="font-mono text-slate-500">{activeInstallmentDataset.length} record(s)</span>
           </div>

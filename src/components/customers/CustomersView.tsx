@@ -56,6 +56,8 @@ export const CustomersView: React.FC = () => {
   const [whatsapp, setWhatsapp] = useState('');
   const [cnic, setCnic] = useState('');
   const [address, setAddress] = useState('');
+  const [locationSector, setLocationSector] = useState('');
+  const [subArea, setSubArea] = useState('');
   const [city, setCity] = useState('Lahore');
   const [creditLimit, setCreditLimit] = useState(200000);
   const [customerType, setCustomerType] = useState<'Retail' | 'Wholesale' | 'Installment' | 'Credit'>('Retail');
@@ -63,12 +65,15 @@ export const CustomersView: React.FC = () => {
   const filteredCustomers = useMemo(() => {
     return customers.filter(c => {
       const matchType = typeFilter === 'All' || c.customerType === typeFilter;
-      const q = searchQuery.toLowerCase();
+      const q = searchQuery.toLowerCase().trim();
       const matchQuery = !q ||
         c.name.toLowerCase().includes(q) ||
+        (c.fatherName || '').toLowerCase().includes(q) ||
         c.phone.includes(q) ||
         c.cnic.includes(q) ||
         c.id.toLowerCase().includes(q) ||
+        (c.locationSector || '').toLowerCase().includes(q) ||
+        (c.subArea || '').toLowerCase().includes(q) ||
         c.address.toLowerCase().includes(q);
       return matchType && matchQuery;
     });
@@ -90,6 +95,8 @@ export const CustomersView: React.FC = () => {
       cnic: cnic || '35202-0000000-0',
       address,
       city,
+      locationSector: locationSector.trim() || undefined,
+      subArea: subArea.trim() || undefined,
       openingBalance: 0,
       currentBalance: 0,
       creditLimit: Number(creditLimit),
@@ -106,6 +113,8 @@ export const CustomersView: React.FC = () => {
     setWhatsapp('');
     setCnic('');
     setAddress('');
+    setLocationSector('');
+    setSubArea('');
   };
 
   const openWasooliModal = (cust: Customer) => {
@@ -253,7 +262,7 @@ export const CustomersView: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search by name, CNIC, phone, address..."
+            placeholder="Search name, CNIC, phone, sector, sub-area (4B)..."
             className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-1.5 text-xs focus:outline-none focus:border-blue-600"
           />
         </div>
@@ -288,7 +297,14 @@ export const CustomersView: React.FC = () => {
                     {c.whatsapp && <p className="text-[10px] text-emerald-600">WA: {c.whatsapp}</p>}
                   </td>
                   <td className="py-3.5 px-4 font-mono text-slate-600">{c.cnic}</td>
-                  <td className="py-3.5 px-4 text-slate-500 truncate max-w-xs">{c.address}, {c.city}</td>
+                  <td className="py-3.5 px-4 text-slate-500 truncate max-w-xs">
+                    {c.address}, {c.city}
+                    {(c.locationSector || c.subArea) && (
+                      <span className="block text-[10px] font-semibold text-indigo-700">
+                        {[c.locationSector, c.subArea].filter(Boolean).join(' / ')}
+                      </span>
+                    )}
+                  </td>
                   <td className="py-3.5 px-4 text-right font-mono font-bold">
                     <span className={c.currentBalance > 0 ? 'text-rose-700' : 'text-slate-700'}>
                       ₨ {c.currentBalance.toLocaleString()}
@@ -421,6 +437,29 @@ export const CustomersView: React.FC = () => {
                     <option value="Installment">Installment Buyer</option>
                     <option value="Credit">Credit / Khata Account</option>
                   </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Area / Sector</label>
+                  <input
+                    type="text"
+                    value={locationSector}
+                    onChange={e => setLocationSector(e.target.value)}
+                    placeholder="e.g. Surjani Town"
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Sub-Area / Block</label>
+                  <input
+                    type="text"
+                    value={subArea}
+                    onChange={e => setSubArea(e.target.value)}
+                    placeholder="e.g. 4B, 4A, 4D"
+                    className="w-full rounded-xl border border-slate-200 p-2.5"
+                  />
                 </div>
               </div>
 

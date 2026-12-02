@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   FileInput, Plus, Search, Truck, Calendar, 
   CheckCircle, ArrowUpRight, DollarSign, X, Trash2, Printer, RotateCcw, AlertCircle,
-  Phone, MapPin, ChevronDown, ChevronUp
+  Phone, MapPin, ChevronDown, ChevronUp, Edit3
 } from 'lucide-react';
 import { 
   getPurchases, getPurchaseReturns, getSuppliers, getProducts, saveSupplier,
@@ -31,7 +31,8 @@ export const PurchasesView: React.FC = () => {
   const [modalError, setModalError] = useState<string | null>(null);
   const [expandedUnitRows, setExpandedUnitRows] = useState<Record<number, boolean>>({});
 
-  // Quick Supplier Form
+  // Quick Supplier Form (Add or Edit)
+  const [editingQuickSupplier, setEditingQuickSupplier] = useState<Supplier | null>(null);
   const [quickSuppCompany, setQuickSuppCompany] = useState('');
   const [quickSuppContact, setQuickSuppContact] = useState('');
   const [quickSuppPhone, setQuickSuppPhone] = useState('');
@@ -77,16 +78,23 @@ export const PurchasesView: React.FC = () => {
   useEffect(() => {
     if (products.length > 0 && items.length === 1 && !items[0].productId) {
       const p = products[0];
+      const q = items[0].quantity || 5;
       setItems([
         {
           productId: p.id,
           productName: p.name,
           brand: p.brand,
           modelNumber: p.modelNumber,
-          quantity: items[0].quantity || 5,
+          quantity: q,
           purchasePrice: p.purchasePrice,
-          total: p.purchasePrice * (items[0].quantity || 5),
+          total: p.purchasePrice * q,
           serialNumbers: [],
+          unitDetails: Array.from({ length: q }, () => ({
+            serialNumber: '',
+            engineNumber: '',
+            chassisNumber: '',
+            registrationNumber: '',
+          })),
         },
       ]);
     }
@@ -141,6 +149,15 @@ export const PurchasesView: React.FC = () => {
           target.modelNumber = prod.modelNumber;
           target.purchasePrice = prod.purchasePrice;
           target.total = prod.purchasePrice * target.quantity;
+          target.unitDetails = resizeUnitDetails(target.unitDetails, target.quantity);
+          const isVehicleOrTracked =
+            prod.hasSerialTracking ||
+            /bike|motorcycle|70cc|125cc|150cc|unique|honda|cd|scooter|vehicle/i.test(
+              `${prod.category} ${prod.name} ${prod.brand}`
+            );
+          if (isVehicleOrTracked) {
+            setExpandedUnitRows(prevRows => ({ ...prevRows, [index]: true }));
+          }
         }
       } else if (field === 'quantity') {
         const q = Math.max(1, Number(val) || 1);
@@ -189,23 +206,45 @@ export const PurchasesView: React.FC = () => {
     setItems(items.filter((_, i) => i !== index));
   };
 
+  const openQuickSupplierAdd = () => {
+    setEditingQuickSupplier(null);
+    setQuickSuppCompany('');
+    setQuickSuppContact('');
+    setQuickSuppPhone('');
+    setQuickSuppCity(settings.city || 'Lahore');
+    setQuickSuppAddress('');
+    setShowQuickSupplierModal(true);
+  };
+
+  const openQuickSupplierEdit = (supp: Supplier) => {
+    setEditingQuickSupplier(supp);
+    setQuickSuppCompany(supp.companyName);
+    setQuickSuppContact(supp.contactPerson || '');
+    setQuickSuppPhone(supp.phone || '');
+    setQuickSuppCity(supp.city || 'Lahore');
+    setQuickSuppAddress(supp.address || '');
+    setShowQuickSupplierModal(true);
+  };
+
   const handleCreateQuickSupplier = (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickSuppCompany.trim() || !quickSuppPhone.trim()) return;
-    const newSupp: Supplier = {
-      id: `SUPP-${Date.now().toString().slice(-4)}`,
+    const savedSupp: Supplier = {
+      ...(editingQuickSupplier || {}),
+      id: editingQuickSupplier ? editingQuickSupplier.id : `SUPP-${Date.now().toString().slice(-4)}`,
       companyName: quickSuppCompany.trim(),
       contactPerson: quickSuppContact.trim() || quickSuppCompany.trim(),
       phone: quickSuppPhone.trim(),
       address: quickSuppAddress.trim() || quickSuppCity.trim() || 'Lahore',
       city: quickSuppCity.trim() || 'Lahore',
-      openingBalance: 0,
-      currentBalance: 0,
-      paymentTerms: 'Credit / 30 Days',
-      createdAt: new Date().toISOString().split('T')[0],
+      openingBalance: editingQuickSupplier ? editingQuickSupplier.openingBalance : 0,
+      currentBalance: editingQuickSupplier ? editingQuickSupplier.currentBalance : 0,
+      paymentTerms: editingQuickSupplier ? editingQuickSupplier.paymentTerms : 'Credit / 30 Days',
+      createdAt: editingQuickSupplier ? editingQuickSupplier.createdAt : new Date().toISOString().split('T')[0],
     };
-    saveSupplier(newSupp);
-    setSupplierId(newSupp.id);
+    saveSupplier(savedSupp);
+    setSupplierId(savedSupp.id);
+    setEditingQuickSupplier(null);
     setShowQuickSupplierModal(false);
     setQuickSuppCompany('');
     setQuickSuppContact('');
@@ -394,6 +433,12 @@ export const PurchasesView: React.FC = () => {
                     purchasePrice: p.purchasePrice,
                     total: p.purchasePrice * 5,
                     serialNumbers: [],
+                    unitDetails: Array.from({ length: 5 }, () => ({
+                      serialNumber: '',
+                      engineNumber: '',
+                      chassisNumber: '',
+                      registrationNumber: '',
+                    })),
                   },
                 ]);
               }
@@ -575,13 +620,25 @@ export const PurchasesView: React.FC = () => {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-slate-700 font-semibold">Supplier *</label>
-                    <button
-                      type="button"
-                      onClick={() => setShowQuickSupplierModal(true)}
-                      className="text-blue-600 hover:underline font-bold text-[11px]"
-                    >
-                      + Quick Supplier
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {selectedSupplierObj && (
+                        <button
+                          type="button"
+                          onClick={() => openQuickSupplierEdit(selectedSupplierObj)}
+                          className="inline-flex items-center gap-1 text-indigo-700 hover:underline font-bold text-[11px]"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          <span>Edit Info</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={openQuickSupplierAdd}
+                        className="text-blue-600 hover:underline font-bold text-[11px]"
+                      >
+                        + Quick Supplier
+                      </button>
+                    </div>
                   </div>
                   <select
                     value={supplierId}
@@ -879,12 +936,14 @@ export const PurchasesView: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Supplier Modal */}
+      {/* Quick Supplier Modal (Add / Edit) */}
       {showQuickSupplierModal && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h4 className="text-sm font-bold text-slate-900">Quick Register Supplier</h4>
+              <h4 className="text-sm font-bold text-slate-900">
+                {editingQuickSupplier ? `Edit Supplier (${editingQuickSupplier.companyName})` : 'Quick Register Supplier'}
+              </h4>
               <button onClick={() => setShowQuickSupplierModal(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="h-4 w-4" />
               </button>

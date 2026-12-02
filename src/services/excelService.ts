@@ -20,6 +20,8 @@ export function exportCustomersToExcel(customers: Customer[]) {
     'WhatsApp': c.whatsapp || '',
     'CNIC Number': c.cnic,
     'Address': c.address,
+    'Sector / Area': c.locationSector || '',
+    'Sub-Area / Block': c.subArea || '',
     'City': c.city,
     'Customer Type': c.customerType,
     'Current Balance (PKR)': c.currentBalance,
@@ -87,29 +89,42 @@ export function exportSalesToExcel(sales: SalesInvoice[]) {
 }
 
 export function exportInstallmentsToExcel(installments: InstallmentAccount[]) {
-  const formatted = installments.map(i => ({
-    'Account #': i.accountNumber,
-    'Slip No': i.slipNo || '',
-    'Customer Name': i.customerName,
-    'Phone': i.customerPhone,
-    'Mobile 2': i.mobile2 || '',
-    'Sector / Area': i.locationSector || '',
-    'CNIC': i.customerCnic,
-    'Product Financed': i.productName,
-    'Cash Price (PKR)': i.cashPrice,
-    'Down Payment (PKR)': i.downPayment,
-    'Markup (%)': i.markupPercentage,
-    'Monthly Installment (PKR)': i.monthlyInstallment,
-    'Total Financed (PKR)': i.totalFinancedPayable,
-    'Total Received (PKR)': i.totalReceived,
-    'Remaining Balance (PKR)': i.remainingBalance,
-    'Tenure (Months)': i.durationMonths,
-    'Guarantor 1': i.guarantor1Name,
-    'Guarantor 2': i.guarantor2Name || '',
-    'Recovery Officer': i.recoveryOfficerName,
-    'Commitment Date': i.commitmentDate || '',
-    'Status': i.status
-  }));
+  const today = new Date().toISOString().split('T')[0];
+  const formatted = installments.map(i => {
+    const overdueMonths =
+      i.status === 'Completed' || i.status === 'Closed Early' || i.remainingBalance <= 0
+        ? 0
+        : (i.schedule || []).filter(
+            s => s.status !== 'Paid' && Number(s.remainingAmount || 0) > 0 && (s.status === 'Overdue' || s.dueDate <= today)
+          ).length;
+
+    return {
+      'Account #': i.accountNumber,
+      'Slip No': i.slipNo || '',
+      'Customer Name': i.customerName,
+      'Father Name': i.customerFatherName || '',
+      'Phone': i.customerPhone,
+      'Mobile 2': i.mobile2 || '',
+      'Sector / Area': i.locationSector || '',
+      'Sub-Area / Block': i.subArea || '',
+      'CNIC': i.customerCnic,
+      'Product Financed': i.productName,
+      'Installment Price (PKR)': i.cashPrice,
+      'Down Payment (PKR)': i.downPayment,
+      'Markup (%)': i.markupPercentage,
+      'Monthly Installment (PKR)': i.monthlyInstallment,
+      'Total Financed (PKR)': i.totalFinancedPayable,
+      'Total Received (PKR)': i.totalReceived,
+      'Remaining Balance (PKR)': i.remainingBalance,
+      'Pending Overdue Months': overdueMonths,
+      'Tenure (Months)': i.durationMonths,
+      'Guarantor 1': i.guarantor1Name,
+      'Guarantor 2': i.guarantor2Name || '',
+      'Recovery Officer': i.recoveryOfficerName,
+      'Commitment Date': i.commitmentDate || '',
+      'Status': i.status
+    };
+  });
   exportToXLSX(formatted, 'Installment_Portfolio', 'Installments');
 }
 

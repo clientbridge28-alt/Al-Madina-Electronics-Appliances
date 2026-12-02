@@ -257,7 +257,7 @@ service cloud.firestore {
 
     function isValidCustomer(data) {
       return data.keys().hasAll(['id', 'orgId', 'createdByUid', 'name', 'phone', 'cnic', 'openingBalance', 'currentBalance', 'creditLimit', 'customerType', 'createdAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'createdByUid', 'name', 'fatherName', 'phone', 'whatsapp', 'cnic', 'email', 'address', 'city', 'openingBalance', 'currentBalance', 'creditLimit', 'customerType', 'createdAt', 'notes', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'createdByUid', 'name', 'fatherName', 'phone', 'whatsapp', 'cnic', 'email', 'address', 'city', 'locationSector', 'subArea', 'openingBalance', 'currentBalance', 'creditLimit', 'customerType', 'createdAt', 'notes', 'updatedAt'])
         && isValidId(data.id)
         && isSameOrg(data)
         && isValidId(data.createdByUid)
@@ -274,6 +274,8 @@ service cloud.firestore {
         && (!('email' in data) || isStr(data.email, 200))
         && (!('address' in data) || isStr(data.address, 300))
         && (!('city' in data) || isStr(data.city, 80))
+        && (!('locationSector' in data) || isStr(data.locationSector, 120))
+        && (!('subArea' in data) || isStr(data.subArea, 120))
         && (!('notes' in data) || isStr(data.notes, 500))
         && (!('updatedAt' in data) || isStr(data.updatedAt, 64));
     }

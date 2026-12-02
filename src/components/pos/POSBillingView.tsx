@@ -7,7 +7,8 @@ import {
 import { 
   getProducts, getCustomers, getSales, getSalesReturns,
   createSalesInvoice, createSalesReturn, logAuditAction,
-  saveCustomer, recordCustomerKhataPayment, getActiveUser, getSettings, subscribeToDatabase 
+  saveCustomer, recordCustomerKhataPayment, getCustomerLedgerEntries,
+  getActiveUser, getSettings, subscribeToDatabase 
 } from '../../services/storage';
 import { Product, Customer, SaleItem, SalesInvoice, SalesReturnItem } from '../../types/erp';
 import { InvoicePrintModal } from './InvoicePrintModal';
@@ -52,10 +53,13 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
   const [newCustPhone, setNewCustPhone] = useState('');
   const [newCustCnic, setNewCustCnic] = useState('');
   const [newCustAddress, setNewCustAddress] = useState('');
+  const [newCustSector, setNewCustSector] = useState('');
+  const [newCustSubArea, setNewCustSubArea] = useState('');
   const [newCustType, setNewCustType] = useState<'Retail' | 'Wholesale' | 'Credit'>('Retail');
 
-  // Khata Wasooli (Partial Payment Collection) modal state
+  // Khata Wasooli & Statement modal state
   const [showWasooliModal, setShowWasooliModal] = useState(false);
+  const [showKhataModal, setShowKhataModal] = useState(false);
   const [wasooliAmount, setWasooliAmount] = useState<string>('');
   const [wasooliMethod, setWasooliMethod] = useState<'Cash' | 'Bank' | 'Cheque'>('Cash');
   const [wasooliNotes, setWasooliNotes] = useState('');
@@ -277,7 +281,9 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
       phone: newCustPhone,
       cnic: newCustCnic || '35202-0000000-0',
       address: newCustAddress || 'Lahore',
-      city: 'Lahore',
+      city: settings.city || 'Lahore',
+      locationSector: newCustSector.trim() || undefined,
+      subArea: newCustSubArea.trim() || undefined,
       openingBalance: 0,
       currentBalance: 0,
       creditLimit: newCustType === 'Wholesale' ? 1000000 : 250000,
@@ -292,6 +298,8 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     setNewCustPhone('');
     setNewCustCnic('');
     setNewCustAddress('');
+    setNewCustSector('');
+    setNewCustSubArea('');
   };
 
   // Receive Partial / Full Khata Payment (Wasooli)
@@ -860,7 +868,15 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                   ₨ {(selectedCustomerObj.currentBalance + remainingBalance).toLocaleString()}
                 </span>
               </div>
-              <div className="pt-1 flex justify-end">
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowKhataModal(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-100/70 px-2.5 py-1 text-[10px] font-bold text-indigo-800 transition"
+                >
+                  <Eye className="h-3 w-3" />
+                  <span>View Khata Ledger</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1116,8 +1132,30 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                   className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
                 />
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-600 mb-1">Sector / Area</label>
+                  <input
+                    type="text"
+                    value={newCustSector}
+                    onChange={e => setNewCustSector(e.target.value)}
+                    placeholder="e.g. Surjani Town"
+                    className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 mb-1">Sub-Area / Block</label>
+                  <input
+                    type="text"
+                    value={newCustSubArea}
+                    onChange={e => setNewCustSubArea(e.target.value)}
+                    placeholder="e.g. 4B"
+                    className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
               <div>
-                <label className="block text-slate-600 mb-1">Address / Area</label>
+                <label className="block text-slate-600 mb-1">Address</label>
                 <input
                   type="text"
                   value={newCustAddress}
@@ -1256,6 +1294,73 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
           </div>
         </div>
       )}
+
+      {/* Customer Khata Ledger Modal */}
+      {showKhataModal && selectedCustomerObj && (() => {
+        const entries = getCustomerLedgerEntries(selectedCustomerObj.id);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs no-print">
+            <div className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">
+                    Customer Khata Ledger — {selectedCustomerObj.name}
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {selectedCustomerObj.phone} • Current Running Balance:{' '}
+                    <span className="font-mono font-bold text-rose-700">
+                      ₨ {selectedCustomerObj.currentBalance.toLocaleString()}
+                    </span>
+                  </p>
+                </div>
+                <button onClick={() => setShowKhataModal(false)} className="text-slate-400 hover:text-slate-600">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2.5">Date</th>
+                      <th className="p-2.5">Ref #</th>
+                      <th className="p-2.5">Description</th>
+                      <th className="p-2.5 text-right">Debit (+)</th>
+                      <th className="p-2.5 text-right">Credit (-)</th>
+                      <th className="p-2.5 text-right">Running Bal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                    {entries.map((entry, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50/70">
+                        <td className="p-2.5 font-sans text-slate-600">{entry.date}</td>
+                        <td className="p-2.5 font-bold text-blue-700">{entry.voucherNo}</td>
+                        <td className="p-2.5 font-sans text-slate-800">{entry.description}</td>
+                        <td className="p-2.5 text-right text-rose-700">
+                          {entry.debit > 0 ? `₨ ${entry.debit.toLocaleString()}` : '—'}
+                        </td>
+                        <td className="p-2.5 text-right text-emerald-700">
+                          {entry.credit > 0 ? `₨ ${entry.credit.toLocaleString()}` : '—'}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-slate-900">
+                          ₨ {entry.balance.toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                    {entries.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center font-sans text-slate-400">
+                          No Khata transactions recorded yet for this customer.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Sales Return Modal */}
       {showReturnModal && (

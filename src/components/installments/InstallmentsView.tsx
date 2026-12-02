@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Plus, Search, CheckCircle, Clock, X, Edit3, AlertCircle,
-  CalendarClock, MessageSquare, Handshake, Send, Loader2, Camera, UserPlus, Trash2
+  CalendarClock, MessageSquare, Handshake, Send, Loader2, Camera, UserPlus, Trash2, FileSpreadsheet
 } from 'lucide-react';
 import {
   getInstallmentAccounts,
@@ -25,6 +25,7 @@ import { Customer, InstallmentAccount, InstallmentCommitment, InstallmentSchedul
 import { Badge } from '../common/Badge';
 import { authorizedApiFetch } from '../../services/firebase';
 import { useAuth } from '../../context/AuthContext';
+import { exportInstallmentsToExcel } from '../../services/excelService';
 
 async function compressPhotoToDataUrl(file: File, maxDim = 480, quality = 0.65): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -72,6 +73,7 @@ export const InstallmentsView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Overdue' | 'Completed' | 'Closed Early'>('All');
   const [minOverdueMonths, setMinOverdueMonths] = useState<number>(0);
+  const [subAreaFilter, setSubAreaFilter] = useState<string>('All');
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [modalError, setModalError] = useState<string>('');
 
@@ -93,6 +95,7 @@ export const InstallmentsView: React.FC = () => {
   const [qcCnic, setQcCnic] = useState('');
   const [qcAddress, setQcAddress] = useState('');
   const [qcSector, setQcSector] = useState('');
+  const [qcSubArea, setQcSubArea] = useState('');
 
   // Early Closure & Edit state
   const [settlementAmount, setSettlementAmount] = useState<number>(0);
@@ -215,6 +218,8 @@ export const InstallmentsView: React.FC = () => {
     setCustomerId(cId);
     const cust = customers.find(c => c.id === cId);
     setCustomerFatherName(cust?.fatherName || '');
+    if (cust?.locationSector) setLocationSector(cust.locationSector);
+    if (cust?.subArea) setSubArea(cust.subArea);
   };
 
   const handleProductChange = (pId: string) => {
@@ -265,6 +270,8 @@ export const InstallmentsView: React.FC = () => {
       cnic: qcCnic.trim() || '00000-0000000-0',
       address: qcAddress.trim() || qcSector.trim() || 'Showroom Walk-in',
       city: settings.city || 'Karachi',
+      locationSector: qcSector.trim() || undefined,
+      subArea: qcSubArea.trim() || undefined,
       openingBalance: 0,
       currentBalance: 0,
       creditLimit: 500000,
@@ -274,8 +281,11 @@ export const InstallmentsView: React.FC = () => {
     saveCustomer(newCust);
     setCustomerId(newId);
     setCustomerFatherName(newCust.fatherName || '');
-    if (qcSector.trim() && !locationSector.trim()) {
+    if (qcSector.trim()) {
       setLocationSector(qcSector.trim());
+    }
+    if (qcSubArea.trim()) {
+      setSubArea(qcSubArea.trim());
     }
     setQcName('');
     setQcFatherName('');
@@ -283,15 +293,27 @@ export const InstallmentsView: React.FC = () => {
     setQcCnic('');
     setQcAddress('');
     setQcSector('');
+    setQcSubArea('');
     setShowQuickCustomerModal(false);
     setModalError('');
   };
 
   const todayIso = new Date().toISOString().split('T')[0];
 
+  const availableSubAreas = useMemo(() => {
+    const set = new Set<string>();
+    installments.forEach(a => {
+      if (a.subArea?.trim()) set.add(a.subArea.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [installments]);
+
   const filteredAccounts = useMemo(() => {
     return installments.filter(a => {
       const matchStatus = statusFilter === 'All' || a.status === statusFilter;
+      const matchSubArea =
+        subAreaFilter === 'All' ||
+        (a.subArea || '').trim().toLowerCase() === subAreaFilter.trim().toLowerCase();
       const unpaidMonths = getUnpaidOverdueMonthsCount(a, todayIso);
       const matchMonths = minOverdueMonths <= 0 || unpaidMonths >= minOverdueMonths;
       const q = searchQuery.toLowerCase().trim();
@@ -308,9 +330,9 @@ export const InstallmentsView: React.FC = () => {
         (a.slipNo || '').toLowerCase().includes(q) ||
         (a.guarantor1Name || '').toLowerCase().includes(q) ||
         (a.guarantor2Name || '').toLowerCase().includes(q);
-      return matchStatus && matchMonths && matchQuery;
+      return matchStatus && matchSubArea && matchMonths && matchQuery;
     });
-  }, [installments, statusFilter, minOverdueMonths, searchQuery, todayIso]);
+  }, [installments, statusFilter, subAreaFilter, minOverdueMonths, searchQuery, todayIso]);
 
   const totalFinancedPortfolio = useMemo(
     () => installments.reduce((sum, a) => sum + a.totalPayableWithDown, 0),
@@ -973,17 +995,42 @@ export const InstallmentsView: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-1.5">
-                <label className="text-slate-500 font-semibold">Custom Min Unpaid Mos:</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={60}
-                  value={minOverdueMonths || ''}
-                  placeholder="0"
-                  onChange={e => setMinOverdueMonths(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-16 rounded-lg border border-slate-200 px-2 py-1 font-mono font-bold text-slate-800"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <label className="text-slate-500 font-semibold">Block / Sub-Area:</label>
+                  <select
+                    value={subAreaFilter}
+                    onChange={e => setSubAreaFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-bold text-slate-800"
+                  >
+                    <option value="All">All Blocks</option>
+                    {availableSubAreas.map(sa => (
+                      <option key={sa} value={sa}>
+                        {sa}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <label className="text-slate-500 font-semibold">Custom Min Unpaid Mos:</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    value={minOverdueMonths || ''}
+                    placeholder="0"
+                    onChange={e => setMinOverdueMonths(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-16 rounded-lg border border-slate-200 px-2 py-1 font-mono font-bold text-slate-800"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => exportInstallmentsToExcel(filteredAccounts)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 font-bold text-emerald-800 transition"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>Export Filtered ({filteredAccounts.length})</span>
+                </button>
               </div>
             </div>
           </div>
@@ -1386,7 +1433,7 @@ export const InstallmentsView: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 font-mono">
                 <div>
                   <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">
-                    Cash Price (Original)
+                    Installment Price (₨)
                   </label>
                   <input
                     type="number"
@@ -1640,18 +1687,29 @@ export const InstallmentsView: React.FC = () => {
                     type="text"
                     value={qcSector}
                     onChange={e => setQcSector(e.target.value)}
+                    placeholder="e.g. Surjani Town"
                     className="w-full rounded-xl border border-slate-200 p-2.5"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Address</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Sub-Area / Block</label>
                   <input
                     type="text"
-                    value={qcAddress}
-                    onChange={e => setQcAddress(e.target.value)}
+                    value={qcSubArea}
+                    onChange={e => setQcSubArea(e.target.value)}
+                    placeholder="e.g. 4B, 4A, 4D"
                     className="w-full rounded-xl border border-slate-200 p-2.5"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Address</label>
+                <input
+                  type="text"
+                  value={qcAddress}
+                  onChange={e => setQcAddress(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 p-2.5"
+                />
               </div>
               <div className="flex gap-2 pt-2">
                 <button

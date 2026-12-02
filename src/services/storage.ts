@@ -214,12 +214,27 @@ export function clearToProductionEmpty(): void {
 }
 
 export function setCloudSessionUser(user: User | null): void {
+  const prevUid = cloudActiveUid;
+  const nextUid = user ? (user.uid || user.id) : null;
   cloudActiveUser = user;
-  cloudActiveUid = user ? (user.uid || user.id) : null;
+  cloudActiveUid = nextUid;
   lastCloudSyncError = null;
-  if (user) {
+  if (user && prevUid !== nextUid) {
+    cloudInitializedFlags = {
+      settings: false,
+      settingsReceived: false,
+      accounts: false,
+      accountsReceived: false,
+      seededCheckDone: false,
+    };
     dbCache = buildEmptyProductionDatabase();
   }
+  notifySubscribers();
+}
+
+export function updateCloudSessionUser(user: User): void {
+  cloudActiveUser = user;
+  cloudActiveUid = user.uid || user.id;
   notifySubscribers();
 }
 
@@ -1327,6 +1342,13 @@ export function createInstallmentAccount(account: Omit<InstallmentAccount, 'id' 
 
   const resolvedAccountNumber = (account.accountNumber || `INST-${Date.now().toString().slice(-5)}`).trim().slice(0, 64);
   const safeId = sanitizeDocId(resolvedAccountNumber || `INST-${Date.now().toString().slice(-5)}`);
+  if (
+    db.installments.some(
+      a => a.id === safeId || a.accountNumber.trim().toLowerCase() === resolvedAccountNumber.toLowerCase()
+    )
+  ) {
+    throw new Error(`Installment Account # "${resolvedAccountNumber}" already exists. Please use a unique Account Number.`);
+  }
 
   const newAccount: InstallmentAccount & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
     ...account,
@@ -1431,6 +1453,8 @@ export function receiveInstallmentPayment(
     account.status = hasOverdue ? 'Overdue' : 'Active';
   }
 
+  account.updatedAt = new Date().toISOString();
+
   const batchOps: BatchWriteOp[] = [{ collection: 'installments', id: account.id, data: { ...account, orgId: ORG_ID } }];
 
   const cust = db.customers.find(c => c.id === account.customerId);
@@ -1486,6 +1510,7 @@ export function closeInstallmentAccountEarly(
   account.remainingBalance = 0;
   account.status = 'Closed Early';
   account.notes = notes || `Closed early with settlement PKR ${paid.toLocaleString()} (Prior bal: PKR ${previousBalance.toLocaleString()})`;
+  account.updatedAt = new Date().toISOString();
 
   const batchOps: BatchWriteOp[] = [{ collection: 'installments', id: account.id, data: { ...account, orgId: ORG_ID } }];
 
@@ -2898,16 +2923,22 @@ export function getInstallmentReportsData(asOfDate: string = new Date().toISOStr
   }
 
   const rescheduledPlans = accounts.filter(a => (a.rescheduleHistory?.length || 0) > 0);
-  const defaulterFollowUpList = [...overdueAccounts, ...defaultedAccounts].map(a => ({
-    accountNumber: a.accountNumber,
-    customerName: a.customerName,
-    mobile1: a.customerPhone,
-    mobile2: a.mobile2 || '—',
-    sector: a.locationSector || a.customerAddress,
-    remainingBalance: a.remainingBalance,
-    commitmentDate: a.commitmentDate || 'None',
-    officer: a.recoveryOfficerName,
-  }));
+  const defaulterFollowUpList = accounts
+    .filter(a => getUnpaidOverdueMonthsCount(a, asOfDate) > 0 || a.status === 'Overdue' || a.status === 'Defaulted')
+    .map(a => ({
+      accountNumber: a.accountNumber,
+      customerName: a.customerName,
+      fatherName: a.customerFatherName || '—',
+      mobile1: a.customerPhone,
+      mobile2: a.mobile2 || '—',
+      sector: a.locationSector || a.customerAddress,
+      subArea: a.subArea || '—',
+      unpaidOverdueMonths: getUnpaidOverdueMonthsCount(a, asOfDate),
+      remainingBalance: a.remainingBalance,
+      commitmentDate: a.commitmentDate || 'None',
+      officer: a.recoveryOfficerName,
+    }))
+    .sort((a, b) => b.unpaidOverdueMonths - a.unpaidOverdueMonths || b.remainingBalance - a.remainingBalance);
 
   const downPaymentSummary = accounts.map(a => ({
     accountNumber: a.accountNumber,

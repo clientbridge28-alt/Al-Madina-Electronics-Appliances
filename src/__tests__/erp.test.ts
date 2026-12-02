@@ -111,6 +111,8 @@ import {
   saveTask,
   saveWarehouse,
   setActiveUser,
+  setCloudSessionUser,
+  updateCloudSessionUser,
   updateCommitmentStatus,
 } from '../services/storage';
 import { mapFirebaseAuthError, resolveAuthenticatedProfile, withTimeout } from '../context/AuthContext';
@@ -2408,5 +2410,265 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
 
     expect(cashBefore - cashAfter).toBe(1250);
     expect(dailyExpAcc?.currentBalance).toBe(1250);
+  });
+
+  it('28. Preserves cached ERP records on same-UID cloud user refreshes and clears only on UID switch or logout', () => {
+    const baseUser = {
+      id: 'UID-ADMIN-1',
+      name: 'WR Electronics',
+      email: 'wrelectronicsofficial@gmail.com',
+      role: 'Owner' as const,
+      phone: '0300-0000000',
+      active: true,
+      lastLogin: '2026-12-01T00:00:00.000Z',
+    };
+
+    setCloudSessionUser(baseUser);
+    const { customer, product } = seedCleanFixtures();
+
+    saveCustomer({
+      ...customer,
+      id: 'CUST-PERSIST-1',
+      name: 'Imran Khan',
+      fatherName: 'Sher Khan',
+      locationSector: 'Surjani Town',
+      subArea: '4B',
+    });
+
+    const created = createInstallmentAccount({
+      accountNumber: 'ACC-4B-777',
+      customerId: 'CUST-PERSIST-1',
+      customerName: 'Imran Khan',
+      customerFatherName: 'Sher Khan',
+      customerPhone: '0300-7778899',
+      customerCnic: '42101-7778899-1',
+      customerAddress: 'House 12, Sector 4B, Surjani Town',
+      locationSector: 'Surjani Town',
+      subArea: '4B',
+      productId: product.id,
+      productName: 'Dawlance Fridge 9178',
+      productModel: product.modelNumber,
+      salesInvoiceNo: 'INV-4B-777',
+      cashPrice: 120000,
+      installmentPrice: 140000,
+      downPayment: 20000,
+      financedAmount: 100000,
+      markupPercentage: 20,
+      markupAmount: 20000,
+      totalFinancedPayable: 120000,
+      totalPayableWithDown: 140000,
+      durationMonths: 12,
+      monthlyInstallment: 10000,
+      startDate: '2026-01-01',
+      firstDueDate: '2026-02-01',
+      recoveryOfficerId: 'EMP-1',
+      recoveryOfficerName: 'Kamran',
+      schedule: [
+        { installmentNumber: 1, dueDate: '2026-02-01', principalAmount: 8333, markupAmount: 1667, totalDue: 10000, paidAmount: 0, remainingAmount: 10000, status: 'Upcoming' },
+      ],
+    });
+    expect(created.accountNumber).toBe('ACC-4B-777');
+
+    // Re-calling with same UID (profile snapshot refresh) must keep in-memory cache intact
+    setCloudSessionUser({ ...baseUser, name: 'WR Electronics Updated' });
+    expect(getInstallmentReportsData('2026-03-01').activeAccounts.length).toBe(1);
+    expect(getCustomerById('CUST-PERSIST-1')?.subArea).toBe('4B');
+
+    updateCloudSessionUser({ ...baseUser, name: 'WR Electronics Refreshed' });
+    expect(getInstallmentReportsData('2026-03-01').activeAccounts.length).toBe(1);
+
+    // Switching to another UID clears session cache cleanly
+    setCloudSessionUser({ ...baseUser, id: 'UID-OTHER-2', email: 'other@example.com' });
+    expect(getInstallmentReportsData('2026-03-01').activeAccounts.length).toBe(0);
+
+    clearCloudSession();
+    expect(getInstallmentReportsData('2026-03-01').activeAccounts.length).toBe(0);
+  });
+
+  it('29. Validates duplicate installment account numbers, optional blank guarantors, sub-area metadata, and 2/3/4/6/8-month overdue filtering', () => {
+    const { customer, product } = seedCleanFixtures();
+    saveCustomer({
+      ...customer,
+      locationSector: 'Surjani Town',
+      subArea: '4B',
+      fatherName: 'Haji Muhammad',
+    });
+
+    const schedule8Months = Array.from({ length: 8 }, (_, idx) => ({
+      installmentNumber: idx + 1,
+      dueDate: `2026-${String(idx + 1).padStart(2, '0')}-05`,
+      principalAmount: 10000,
+      markupAmount: 0,
+      totalDue: 10000,
+      paidAmount: 0,
+      remainingAmount: 10000,
+      status: 'Upcoming' as const,
+    }));
+
+    const inst = createInstallmentAccount({
+      accountNumber: 'SURJ-4B-900',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerFatherName: 'Haji Muhammad',
+      customerPhone: customer.phone,
+      customerCnic: customer.cnic,
+      customerAddress: customer.address,
+      locationSector: 'Surjani Town',
+      subArea: '4B',
+      productId: product.id,
+      productName: 'Unique 70cc Bike',
+      productModel: 'UD-70',
+      salesInvoiceNo: 'INV-4B-900',
+      cashPrice: 110000,
+      installmentPrice: 110000,
+      downPayment: 30000,
+      financedAmount: 80000,
+      markupPercentage: 0,
+      markupAmount: 0,
+      totalFinancedPayable: 80000,
+      totalPayableWithDown: 110000,
+      durationMonths: 8,
+      monthlyInstallment: 10000,
+      startDate: '2026-01-05',
+      firstDueDate: '2026-01-05',
+      recoveryOfficerId: 'EMP-1',
+      recoveryOfficerName: 'Kamran',
+      schedule: schedule8Months,
+    });
+
+    expect(inst.subArea).toBe('4B');
+    expect(inst.locationSector).toBe('Surjani Town');
+    expect(inst.customerFatherName).toBe('Haji Muhammad');
+    expect(inst.guarantor1Name).toBe('');
+
+    expect(() =>
+      createInstallmentAccount({
+        ...inst,
+        accountNumber: 'surj-4b-900',
+      })
+    ).toThrow(/already exists/i);
+
+    expect(getUnpaidOverdueMonthsCount(inst, '2026-02-10')).toBe(2);
+    expect(getUnpaidOverdueMonthsCount(inst, '2026-03-10')).toBe(3);
+    expect(getUnpaidOverdueMonthsCount(inst, '2026-04-10')).toBe(4);
+    expect(getUnpaidOverdueMonthsCount(inst, '2026-06-10')).toBe(6);
+    expect(getUnpaidOverdueMonthsCount(inst, '2026-08-10')).toBe(8);
+
+    // Even while account status is still 'Active', defaulterFollowUpList must flag it with overdue months & subArea
+    const report = getInstallmentReportsData('2026-06-10');
+    const row = report.defaulterFollowUpList.find(d => d.accountNumber === 'SURJ-4B-900');
+    expect(row).toBeDefined();
+    expect(row?.unpaidOverdueMonths).toBe(6);
+    expect(row?.subArea).toBe('4B');
+    expect(row?.fatherName).toBe('Haji Muhammad');
+  });
+
+  it('30. Accumulates multi-visit Wholesale and Credit invoices with partial Wasooli receipts in getCustomerLedgerEntries', () => {
+    const { customer, supplier, product } = seedCleanFixtures();
+
+    createPurchaseInvoice({
+      invoiceNumber: 'PINV-LED-1',
+      supplierId: supplier.id,
+      supplierName: supplier.companyName,
+      date: '2026-11-01',
+      items: [
+        {
+          productId: product.id,
+          productName: product.name,
+          brand: product.brand,
+          modelNumber: product.modelNumber,
+          quantity: 10,
+          purchasePrice: 50000,
+          total: 500000,
+        },
+      ],
+      subTotal: 500000,
+      discount: 0,
+      tax: 0,
+      freightCharges: 0,
+      grandTotal: 500000,
+      paidAmount: 500000,
+      remainingBalance: 0,
+      paymentMethod: 'Cash',
+      status: 'Received',
+    });
+
+    // Visit 1: Wholesale sale of 180,000 with 30,000 paid -> 150,000 remaining
+    createSalesInvoice({
+      invoiceNumber: 'INV-KHT-1',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      saleType: 'Wholesale',
+      date: '2026-11-10',
+      items: [
+        {
+          productId: product.id,
+          productName: product.name,
+          brand: product.brand,
+          modelNumber: product.modelNumber,
+          quantity: 3,
+          unitPrice: 60000,
+          costPrice: 50000,
+          discount: 0,
+          total: 180000,
+        },
+      ],
+      subTotal: 180000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 180000,
+      paidAmount: 30000,
+      changeAmount: 0,
+      remainingBalance: 150000,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    // Visit 2: Credit sale of 120,000 with 0 paid -> cumulative balance 270,000
+    createSalesInvoice({
+      invoiceNumber: 'INV-KHT-2',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      saleType: 'Credit',
+      date: '2026-11-15',
+      items: [
+        {
+          productId: product.id,
+          productName: product.name,
+          brand: product.brand,
+          modelNumber: product.modelNumber,
+          quantity: 2,
+          unitPrice: 60000,
+          costPrice: 50000,
+          discount: 0,
+          total: 120000,
+        },
+      ],
+      subTotal: 120000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 120000,
+      paidAmount: 0,
+      changeAmount: 0,
+      remainingBalance: 120000,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    // Partial Wasooli of 70,000 -> final running balance 200,000
+    recordCustomerKhataPayment({
+      customerId: customer.id,
+      amount: 70000,
+      paymentMethod: 'Cash',
+      date: '2026-11-20',
+      notes: 'Cash Wasooli at shop',
+    });
+
+    const ledger = getCustomerLedgerEntries(customer.id);
+    expect(ledger.length).toBeGreaterThanOrEqual(4);
+    expect(ledger[ledger.length - 1].balance).toBe(200000);
+    expect(getCustomerById(customer.id)?.currentBalance).toBe(200000);
   });
 });

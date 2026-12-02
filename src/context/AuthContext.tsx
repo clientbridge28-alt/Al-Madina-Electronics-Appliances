@@ -45,6 +45,7 @@ import {
   applyCloudCollectionSnapshot,
   clearCloudSession,
   setCloudSessionUser,
+  updateCloudSessionUser,
 } from '../services/storage';
 import {
   attachPermittedCloudListeners,
@@ -622,7 +623,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               : getDefaultPermissionsForRole(updated.role),
           };
           setStaffUser(updatedHydrated);
-          setCloudSessionUser(updatedHydrated);
+          updateCloudSessionUser(updatedHydrated);
         },
         err => {
           console.warn('Staff profile snapshot listener warning:', err.message);
