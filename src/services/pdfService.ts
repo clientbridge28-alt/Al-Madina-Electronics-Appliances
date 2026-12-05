@@ -19,8 +19,8 @@ function addDocHeader(
   subtitle: string, 
   settings?: ShowroomSettings
 ) {
-  const showroomName = settings?.showroomName || 'Al-Madina Electronics & Appliances';
-  const address = settings?.address || 'Main Commercial Avenue, Lahore';
+  const showroomName = settings?.showroomName || 'WR Electronics';
+  const address = settings?.address || 'Main Commercial Avenue, Karachi';
   const phone = settings?.phone || '+92 300 8472910';
   const ntn = settings?.ntn ? `NTN: ${settings.ntn}` : '';
 

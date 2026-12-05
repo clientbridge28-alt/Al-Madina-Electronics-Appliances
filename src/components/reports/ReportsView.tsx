@@ -81,7 +81,8 @@ type InstallmentReportKey =
   | 'defaulterFollowUpList'
   | 'downPaymentSummary'
   | 'riskExposureReport'
-  | 'customerPortfolioSummary';
+  | 'customerPortfolioSummary'
+  | 'officerAreaBreakdown';
 
 const INVENTORY_REPORT_LABELS: { key: InventoryReportKey; label: string }[] = [
   { key: 'stockValuation', label: '1. Stock Valuation Report' },
@@ -117,6 +118,7 @@ const INSTALLMENT_REPORT_LABELS: { key: InstallmentReportKey; label: string }[] 
   { key: 'downPaymentSummary', label: '18. Down Payment Analysis' },
   { key: 'riskExposureReport', label: '19. Portfolio Risk Exposure' },
   { key: 'customerPortfolioSummary', label: '20. Customer Financing Portfolio' },
+  { key: 'officerAreaBreakdown', label: '21. Officer, Reference & Block Summary' },
 ];
 
 export const ReportsView: React.FC = () => {
@@ -197,9 +199,26 @@ export const ReportsView: React.FC = () => {
       if (typeof row.accountNumber === 'string') {
         return matchingAccountNumbers.has(row.accountNumber);
       }
+      if (selectedInstReport === 'officerAreaBreakdown') {
+        const matchSub =
+          instSubAreaFilter === 'All' ||
+          String(row.subArea || '').trim().toLowerCase() === instSubAreaFilter.trim().toLowerCase();
+        const matchPending =
+          instPendingMonths <= 0 ||
+          (instPendingMonths >= 8
+            ? Number(row.months8Plus || 0) > 0
+            : instPendingMonths >= 6
+            ? Number(row.months6Plus || 0) > 0
+            : instPendingMonths >= 4
+            ? Number(row.months4Plus || 0) > 0
+            : instPendingMonths >= 3
+            ? Number(row.months3Plus || 0) > 0
+            : Number(row.months2Plus || 0) > 0);
+        return matchSub && matchPending;
+      }
       return true;
     });
-  }, [rawInstallmentDataset, installments, instPendingMonths, instSubAreaFilter, asOfDate]);
+  }, [rawInstallmentDataset, installments, instPendingMonths, instSubAreaFilter, asOfDate, selectedInstReport]);
 
   const handleExportExcel = () => {
     if (reportType === 'Sales') exportSalesToExcel(sales);
@@ -867,7 +886,7 @@ export const ReportsView: React.FC = () => {
         <div className="space-y-4">
           <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-3">
-              <label className="font-bold text-slate-700">Installment Report Suite (20):</label>
+              <label className="font-bold text-slate-700">Installment Report Suite (21):</label>
               <select
                 value={selectedInstReport}
                 onChange={e => setSelectedInstReport(e.target.value as InstallmentReportKey)}

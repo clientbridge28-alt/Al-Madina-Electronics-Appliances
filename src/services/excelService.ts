@@ -505,7 +505,7 @@ export function buildBackupWorkbook(snapshot: Record<string, any>): {
   };
 }
 
-export async function exportFullWorkbookBackup(snapshot: Record<string, any>, prefix = 'AlMadina_ERP_Backup'): Promise<{
+export async function exportFullWorkbookBackup(snapshot: Record<string, any>, prefix = 'WR_Electronics_ERP_Backup'): Promise<{
   fileName: string;
   checksum: string;
   recordCount: number;

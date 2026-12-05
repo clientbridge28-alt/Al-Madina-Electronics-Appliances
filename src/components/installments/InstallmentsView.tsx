@@ -491,8 +491,8 @@ export const InstallmentsView: React.FC = () => {
     e.preventDefault();
     if (!selectedAccount) return;
     updateInstallmentAccountDetails(selectedAccount.id, {
-      customerFatherName: editCustomerFatherName.trim() || undefined,
-      customerPhoto: editCustomerPhoto || undefined,
+      customerFatherName: editCustomerFatherName.trim(),
+      customerPhoto: editCustomerPhoto || '',
       guarantor1Name: editGuarantorName.trim() || '',
       guarantor1FatherName: editGuarantorFatherName.trim() || '',
       guarantor1Phone: editGuarantorPhone.trim() || '',
@@ -505,11 +505,11 @@ export const InstallmentsView: React.FC = () => {
       guarantor2Cnic: editGuarantor2Cnic.trim() || '',
       guarantor2Relation: editGuarantor2Rel.trim() || '',
       guarantor2Address: editGuarantor2Address.trim() || '',
-      locationSector: editLocationSector.trim() || undefined,
-      subArea: editSubArea.trim() || undefined,
-      mobile2: editMobile2.trim() || undefined,
-      profession: editProfession.trim() || undefined,
-      referenceName: editReferenceName.trim() || undefined,
+      locationSector: editLocationSector.trim(),
+      subArea: editSubArea.trim(),
+      mobile2: editMobile2.trim(),
+      profession: editProfession.trim(),
+      referenceName: editReferenceName.trim(),
       recoveryOfficerName: editOfficerName,
       notes: editNotes,
     });

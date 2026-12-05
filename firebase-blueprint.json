@@ -156,7 +156,8 @@
         "creditLimit": { "type": "number" },
         "customerType": { "type": "string", "enum": ["Retail", "Wholesale", "Installment", "Credit"] },
         "createdAt": { "type": "string", "maxLength": 64 },
-        "notes": { "type": "string", "maxLength": 500 }
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "orgId", "name", "phone", "cnic", "openingBalance", "currentBalance", "creditLimit", "customerType", "createdAt"]
     },
@@ -179,7 +180,8 @@
         "openingBalance": { "type": "number" },
         "currentBalance": { "type": "number" },
         "paymentTerms": { "type": "string", "maxLength": 80 },
-        "createdAt": { "type": "string", "maxLength": 64 }
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "orgId", "companyName", "contactPerson", "phone", "openingBalance", "currentBalance", "createdAt"]
     },
@@ -199,7 +201,13 @@
         "joiningDate": { "type": "string", "maxLength": 64 },
         "salary": { "type": "number" },
         "status": { "type": "string", "enum": ["Active", "On Leave", "Terminated"] },
-        "shift": { "type": "string", "maxLength": 80 }
+        "shift": { "type": "string", "maxLength": 80 },
+        "directoryType": { "type": "string", "enum": ["Employee", "Dealer", "Wholesaler", "Investor"] },
+        "address": { "type": "string", "maxLength": 300 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "orgId", "name", "phone", "designation", "status"]
     },
@@ -366,7 +374,8 @@
         "status": { "type": "string", "enum": ["Received", "Returned", "Draft"] },
         "notes": { "type": "string", "maxLength": 500 },
         "createdBy": { "type": "string", "maxLength": 120 },
-        "idempotencyKey": { "type": "string", "maxLength": 128 }
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "orgId", "invoiceNumber", "supplierId", "supplierName", "date", "items", "grandTotal", "paidAmount", "remainingBalance", "status"]
     },
@@ -403,6 +412,8 @@
         "customerId": { "type": "string", "maxLength": 128 },
         "customerName": { "type": "string", "maxLength": 160 },
         "customerPhone": { "type": "string", "maxLength": 40 },
+        "customerCnic": { "type": "string", "maxLength": 32 },
+        "customerAddress": { "type": "string", "maxLength": 300 },
         "saleType": { "type": "string", "enum": ["Cash", "Credit", "Wholesale", "Installment"] },
         "date": { "type": "string", "maxLength": 32 },
         "items": { "type": "array" },
@@ -418,7 +429,8 @@
         "salesPerson": { "type": "string", "maxLength": 120 },
         "notes": { "type": "string", "maxLength": 500 },
         "installmentAccountId": { "type": "string", "maxLength": 128 },
-        "idempotencyKey": { "type": "string", "maxLength": 128 }
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "orgId", "invoiceNumber", "customerId", "customerName", "saleType", "date", "items", "grandTotal", "paidAmount", "remainingBalance", "status"]
     },
@@ -463,6 +475,9 @@
         "productName": { "type": "string", "maxLength": 200 },
         "productModel": { "type": "string", "maxLength": 80 },
         "productSerial": { "type": "string", "maxLength": 120 },
+        "engineNumber": { "type": "string", "maxLength": 120 },
+        "chassisNumber": { "type": "string", "maxLength": 120 },
+        "registrationNumber": { "type": "string", "maxLength": 120 },
         "salesInvoiceNo": { "type": "string", "maxLength": 64 },
         "cashPrice": { "type": "number" },
         "installmentPrice": { "type": "number" },

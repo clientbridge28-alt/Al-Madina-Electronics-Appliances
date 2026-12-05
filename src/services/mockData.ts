@@ -5,13 +5,13 @@ import {
 } from '../types/erp';
 
 export const initialSettings: ShowroomSettings = {
-  showroomName: 'Al-Madina Electronics & Appliances',
+  showroomName: 'WR Electronics',
   ownerName: 'Muhammad Tariq Khan',
   phone: '+92 300 8472910',
   whatsapp: '+92 321 9845120',
-  email: 'info@almadinaelectronics.pk',
+  email: 'info@wrelectronics.pk',
   address: 'Main Commercial Avenue, Shop # 14-18, Electronics Market',
-  city: 'Lahore, Pakistan',
+  city: 'Karachi, Pakistan',
   currency: 'PKR',
   currencySymbol: '₨',
   ntn: '7392819-4',
@@ -22,7 +22,7 @@ export const initialSettings: ShowroomSettings = {
   defaultTaxRate: 0,
   defaultMarkupRate: 20,
   printFormat: 'A4',
-  invoiceFooterNote: 'Thank you for choosing Al-Madina Electronics! Goods once sold carry official company warranty.'
+  invoiceFooterNote: 'Thank you for choosing WR Electronics! Goods once sold carry official company warranty.'
 };
 
 export const initialUsers: User[] = [
@@ -1080,6 +1080,7 @@ export const initialChartOfAccounts: AccountHead[] = [
   { id: 'ACC-105', code: '1020', name: 'Installment Receivables Portfolio', category: 'Asset', subCategory: 'Receivables', currentBalance: 286000 },
   { id: 'ACC-106', code: '1030', name: 'Finished Electronics Merchandise Inventory', category: 'Asset', subCategory: 'Inventory', currentBalance: 4890000 },
   { id: 'ACC-107', code: '1040', name: 'Showroom Fixtures, ACs & Display Racks', category: 'Asset', subCategory: 'Fixed Assets', currentBalance: 1200000 },
+  { id: 'ACC-108', code: '1080', name: 'Employee Advances & Staff Khata', category: 'Asset', subCategory: 'Staff Receivables', currentBalance: 0 },
   // Liabilities
   { id: 'ACC-201', code: '2001', name: 'Accounts Payable (Distributors & Suppliers)', category: 'Liability', subCategory: 'Payables', currentBalance: 4100000 },
   { id: 'ACC-202', code: '2002', name: 'Sales Tax Payable', category: 'Liability', subCategory: 'Statutory', currentBalance: 0 },

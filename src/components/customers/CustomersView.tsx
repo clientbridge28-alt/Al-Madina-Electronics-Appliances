@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Users, Plus, Search, Phone, FileText, 
   Calendar, CreditCard, X, Printer, ArrowRight,
-  FileSpreadsheet, Upload, Download, Wallet, CheckCircle2, AlertCircle
+  FileSpreadsheet, Upload, Download, Wallet, CheckCircle2, AlertCircle, Edit3
 } from 'lucide-react';
 import { 
   getCustomers, saveCustomer, getSales, recordCustomerKhataPayment,
@@ -38,6 +38,7 @@ export const CustomersView: React.FC = () => {
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [profileTab, setProfileTab] = useState<'Overview' | 'Sales' | 'Installments' | 'Ledger'>('Overview');
@@ -82,31 +83,74 @@ export const CustomersView: React.FC = () => {
   const totalReceivables = useMemo(() => 
     customers.reduce((sum, c) => sum + c.currentBalance, 0), [customers]);
 
+  const openAddCustomerModal = () => {
+    setEditingCustomer(null);
+    setName('');
+    setFatherName('');
+    setPhone('');
+    setWhatsapp('');
+    setCnic('');
+    setAddress('');
+    setLocationSector('');
+    setSubArea('');
+    setCity(settings.city || 'Lahore');
+    setCreditLimit(200000);
+    setCustomerType('Retail');
+    setShowAddModal(true);
+  };
+
+  const openEditCustomerModal = (cust: Customer) => {
+    setEditingCustomer(cust);
+    setName(cust.name || '');
+    setFatherName(cust.fatherName || '');
+    setPhone(cust.phone || '');
+    setWhatsapp(cust.whatsapp || cust.phone || '');
+    setCnic(cust.cnic || '');
+    setAddress(cust.address || '');
+    setLocationSector(cust.locationSector || '');
+    setSubArea(cust.subArea || '');
+    setCity(cust.city || settings.city || 'Lahore');
+    setCreditLimit(Number(cust.creditLimit ?? 200000));
+    setCustomerType(cust.customerType || 'Retail');
+    setShowAddModal(true);
+  };
+
   const handleSaveCustomer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !phone) return;
+    if (!name.trim() || !phone.trim()) return;
 
-    const newCust: Customer = {
-      id: `CUST-${Date.now().toString().slice(-4)}`,
-      name,
-      fatherName,
-      phone,
-      whatsapp: whatsapp || phone,
-      cnic: cnic || '35202-0000000-0',
-      address,
-      city,
-      locationSector: locationSector.trim() || undefined,
-      subArea: subArea.trim() || undefined,
-      openingBalance: 0,
-      currentBalance: 0,
-      creditLimit: Number(creditLimit),
+    const savedCust: Customer = {
+      ...(editingCustomer || {}),
+      id: editingCustomer ? editingCustomer.id : `CUST-${Date.now().toString().slice(-4)}`,
+      name: name.trim(),
+      fatherName: fatherName.trim(),
+      phone: phone.trim(),
+      whatsapp: whatsapp.trim() || phone.trim(),
+      cnic: cnic.trim() || '35202-0000000-0',
+      address: address.trim(),
+      city: city.trim() || 'Lahore',
+      locationSector: locationSector.trim(),
+      subArea: subArea.trim(),
+      openingBalance: editingCustomer ? editingCustomer.openingBalance : 0,
+      currentBalance: editingCustomer ? editingCustomer.currentBalance : 0,
+      creditLimit: Number(creditLimit) || 0,
       customerType,
-      createdAt: new Date().toISOString().split('T')[0]
+      createdAt: editingCustomer ? editingCustomer.createdAt : new Date().toISOString().split('T')[0]
     };
 
-    saveCustomer(newCust);
+    saveCustomer(savedCust);
     setCustomers(getCustomers());
+    if (selectedCustomer?.id === savedCust.id) {
+      setSelectedCustomer(savedCust);
+    }
+    setEditingCustomer(null);
     setShowAddModal(false);
+    setNotice({
+      type: 'success',
+      text: editingCustomer
+        ? `Updated customer profile for ${savedCust.name}.`
+        : `Registered new customer ${savedCust.name}.`,
+    });
     setName('');
     setFatherName('');
     setPhone('');
@@ -194,7 +238,7 @@ export const CustomersView: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={openAddCustomerModal}
             className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-98"
           >
             <Plus className="h-4 w-4" />
@@ -328,6 +372,14 @@ export const CustomersView: React.FC = () => {
                   </td>
                   <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
                     <button
+                      onClick={() => openEditCustomerModal(c)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-[11px]"
+                      title="Edit Customer Details"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      <span>Edit</span>
+                    </button>
+                    <button
                       onClick={() => openWasooliModal(c)}
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold text-[11px] transition ${
                         c.currentBalance > 0
@@ -358,8 +410,10 @@ export const CustomersView: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-900">Register New Customer</h3>
-              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
+              <h3 className="text-sm font-bold text-slate-900">
+                {editingCustomer ? `Edit Customer (${editingCustomer.name})` : 'Register New Customer'}
+              </h3>
+              <button onClick={() => { setShowAddModal(false); setEditingCustomer(null); }} className="text-slate-400 hover:text-slate-600">
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -499,7 +553,7 @@ export const CustomersView: React.FC = () => {
               <div className="flex gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
+                  onClick={() => { setShowAddModal(false); setEditingCustomer(null); }}
                   className="flex-1 rounded-xl border border-slate-200 py-2.5 font-medium text-slate-600 hover:bg-slate-50"
                 >
                   Cancel
@@ -508,7 +562,7 @@ export const CustomersView: React.FC = () => {
                   type="submit"
                   className="flex-1 rounded-xl bg-blue-600 py-2.5 font-bold text-white hover:bg-blue-700 shadow-sm"
                 >
-                  Save Customer Profile
+                  {editingCustomer ? 'Save Customer Changes' : 'Save Customer Profile'}
                 </button>
               </div>
             </form>
@@ -581,6 +635,16 @@ export const CustomersView: React.FC = () => {
                   <div>
                     <span className="text-[10px] font-bold text-slate-400 uppercase">Approved Credit Limit</span>
                     <p className="font-mono font-semibold text-slate-800 mt-0.5">₨ {selectedCustomer.creditLimit.toLocaleString()}</p>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase">Waldiyat (Father Name)</span>
+                    <p className="font-medium text-slate-800 mt-0.5">{selectedCustomer.fatherName || '—'}</p>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase">Area / Block Range</span>
+                    <p className="font-medium text-slate-800 mt-0.5">
+                      {[selectedCustomer.locationSector, selectedCustomer.subArea].filter(Boolean).join(' / ') || '—'}
+                    </p>
                   </div>
                 </div>
               </div>

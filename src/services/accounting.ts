@@ -20,6 +20,7 @@ export const ACCOUNT_IDS = {
   INSTALLMENT_RECEIVABLE: 'ACC-105',
   INVENTORY: 'ACC-106',
   FIXED_ASSETS: 'ACC-107',
+  EMPLOYEE_ADVANCES: 'ACC-108',
   ACCOUNTS_PAYABLE: 'ACC-201',
   SALES_TAX_PAYABLE: 'ACC-202',
   OWNER_CAPITAL: 'ACC-301',
@@ -662,5 +663,163 @@ export function buildDailyExpenseVoucher(params: {
     status: 'Posted',
   };
 }
+
+export function buildEmployeeLedgerVoucher(params: {
+  voucherNumber: string;
+  employeeId: string;
+  employeeName: string;
+  entryType: 'Advance' | 'Repayment' | 'SalaryDeduction' | 'StaffExpense';
+  advanceAccountId: string;
+  advanceAccountName: string;
+  expenseAccountId?: string;
+  expenseAccountName?: string;
+  amount: number;
+  paymentMethod: 'Cash' | 'Bank';
+  date: string;
+  description: string;
+  createdBy: string;
+  uid: string;
+}): Omit<Voucher, 'id'> & { id: string; createdByUid: string } {
+  const amt = roundMoney(params.amount);
+  const cashBank = resolveCashOrBankAccount(params.paymentMethod);
+
+  if (params.entryType === 'Advance') {
+    return {
+      id: sanitizeDocId(`VCH-${params.voucherNumber}`),
+      voucherNumber: params.voucherNumber,
+      voucherType: 'Payment Voucher',
+      date: params.date,
+      partyType: 'Employee',
+      partyId: params.employeeId,
+      partyName: params.employeeName,
+      amount: amt,
+      paymentMethod: params.paymentMethod,
+      entries: [
+        {
+          accountId: params.advanceAccountId,
+          accountName: params.advanceAccountName,
+          debit: amt,
+          credit: 0,
+          narration: `Employee advance given to ${params.employeeName}: ${params.description}`.slice(0, 240),
+        },
+        {
+          accountId: cashBank.id,
+          accountName: cashBank.name,
+          debit: 0,
+          credit: amt,
+          narration: `Paid via ${params.paymentMethod === 'Bank' ? 'Bank' : 'Cash in Hand'}`,
+        },
+      ],
+      narration: `Employee Advance (${params.employeeName}): ${params.description}`.slice(0, 495),
+      createdBy: params.createdBy,
+      createdByUid: params.uid,
+      status: 'Posted',
+      sourceRef: `EMPKH-${params.entryType}`,
+    };
+  }
+
+  if (params.entryType === 'Repayment') {
+    return {
+      id: sanitizeDocId(`VCH-${params.voucherNumber}`),
+      voucherNumber: params.voucherNumber,
+      voucherType: 'Receive Voucher',
+      date: params.date,
+      partyType: 'Employee',
+      partyId: params.employeeId,
+      partyName: params.employeeName,
+      amount: amt,
+      paymentMethod: params.paymentMethod,
+      entries: [
+        {
+          accountId: cashBank.id,
+          accountName: cashBank.name,
+          debit: amt,
+          credit: 0,
+          narration: `Advance returned by ${params.employeeName} via ${params.paymentMethod}`,
+        },
+        {
+          accountId: params.advanceAccountId,
+          accountName: params.advanceAccountName,
+          debit: 0,
+          credit: amt,
+          narration: `Employee Khata credit (${params.employeeName}): ${params.description}`.slice(0, 240),
+        },
+      ],
+      narration: `Employee Khata Return (${params.employeeName}): ${params.description}`.slice(0, 495),
+      createdBy: params.createdBy,
+      createdByUid: params.uid,
+      status: 'Posted',
+      sourceRef: `EMPKH-${params.entryType}`,
+    };
+  }
+
+  if (params.entryType === 'SalaryDeduction') {
+    return {
+      id: sanitizeDocId(`VCH-${params.voucherNumber}`),
+      voucherNumber: params.voucherNumber,
+      voucherType: 'Journal Voucher',
+      date: params.date,
+      partyType: 'Employee',
+      partyId: params.employeeId,
+      partyName: params.employeeName,
+      amount: amt,
+      entries: [
+        {
+          accountId: params.expenseAccountId || 'ACC-504',
+          accountName: params.expenseAccountName || 'Staff Salaries & Commissions',
+          debit: amt,
+          credit: 0,
+          narration: `Salary deduction adjustment for ${params.employeeName}`,
+        },
+        {
+          accountId: params.advanceAccountId,
+          accountName: params.advanceAccountName,
+          debit: 0,
+          credit: amt,
+          narration: `Advance settled against salary: ${params.description}`.slice(0, 240),
+        },
+      ],
+      narration: `Salary Advance Adjustment (${params.employeeName}): ${params.description}`.slice(0, 495),
+      createdBy: params.createdBy,
+      createdByUid: params.uid,
+      status: 'Posted',
+      sourceRef: `EMPKH-${params.entryType}`,
+    };
+  }
+
+  return {
+    id: sanitizeDocId(`VCH-${params.voucherNumber}`),
+    voucherNumber: params.voucherNumber,
+    voucherType: 'Payment Voucher',
+    date: params.date,
+    partyType: 'Employee',
+    partyId: params.employeeId,
+    partyName: params.employeeName,
+    amount: amt,
+    paymentMethod: params.paymentMethod,
+    entries: [
+      {
+        accountId: params.expenseAccountId || ACCOUNT_IDS.DAILY_EXPENSES,
+        accountName: params.expenseAccountName || 'Showroom Daily & Petty Expenses (Chai, Bills, Fuel)',
+        debit: amt,
+        credit: 0,
+        narration: `Staff petty cash (${params.employeeName}): ${params.description}`.slice(0, 240),
+      },
+      {
+        accountId: cashBank.id,
+        accountName: cashBank.name,
+        debit: 0,
+        credit: amt,
+        narration: `Paid via ${params.paymentMethod === 'Bank' ? 'Bank' : 'Cash in Hand'}`,
+      },
+    ],
+    narration: `Staff Petty Expense (${params.employeeName}): ${params.description}`.slice(0, 495),
+    createdBy: params.createdBy,
+    createdByUid: params.uid,
+    status: 'Posted',
+    sourceRef: `EMPKH-${params.entryType}`,
+  };
+}
+
 
 

@@ -60,6 +60,8 @@ export interface Supplier {
   createdAt: string;
 }
 
+export type MasterDirectoryType = 'Employee' | 'Dealer' | 'Wholesaler' | 'Investor';
+
 export interface Employee {
   id: string;
   name: string;
@@ -72,6 +74,12 @@ export interface Employee {
   salary: number;
   status: 'Active' | 'On Leave' | 'Terminated';
   shift: string;
+  directoryType?: MasterDirectoryType;
+  address?: string;
+  companyName?: string;
+  city?: string;
+  notes?: string;
+  updatedAt?: string;
 }
 
 export interface AttendanceRecord {
@@ -250,6 +258,9 @@ export interface SaleItem {
   discount: number;
   total: number;
   selectedSerial?: string;
+  engineNumber?: string;
+  chassisNumber?: string;
+  registrationNumber?: string;
 }
 
 export interface SalesInvoice {
@@ -258,6 +269,8 @@ export interface SalesInvoice {
   customerId: string;
   customerName: string;
   customerPhone: string;
+  customerCnic?: string;
+  customerAddress?: string;
   saleType: 'Cash' | 'Credit' | 'Wholesale' | 'Installment';
   date: string;
   items: SaleItem[];
@@ -350,6 +363,9 @@ export interface InstallmentAccount {
   productName: string;
   productModel: string;
   productSerial?: string;
+  engineNumber?: string;
+  chassisNumber?: string;
+  registrationNumber?: string;
   salesInvoiceNo: string;
   cashPrice: number;
   installmentPrice?: number;

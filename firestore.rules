@@ -303,7 +303,7 @@ service cloud.firestore {
 
     function isValidEmployee(data) {
       return data.keys().hasAll(['id', 'orgId', 'name', 'phone', 'designation', 'status'])
-        && data.keys().hasOnly(['id', 'orgId', 'name', 'fatherName', 'phone', 'cnic', 'designation', 'department', 'joiningDate', 'salary', 'status', 'shift'])
+        && data.keys().hasOnly(['id', 'orgId', 'name', 'fatherName', 'phone', 'cnic', 'designation', 'department', 'joiningDate', 'salary', 'status', 'shift', 'directoryType', 'address', 'companyName', 'city', 'notes', 'updatedAt'])
         && isValidId(data.id)
         && isSameOrg(data)
         && isNonEmptyStr(data.name, 120)
@@ -315,7 +315,13 @@ service cloud.firestore {
         && (!('department' in data) || isStr(data.department, 80))
         && (!('joiningDate' in data) || isStr(data.joiningDate, 64))
         && (!('salary' in data) || data.salary is number)
-        && (!('shift' in data) || isStr(data.shift, 80));
+        && (!('shift' in data) || isStr(data.shift, 80))
+        && (!('directoryType' in data) || data.directoryType in ['Employee', 'Dealer', 'Wholesaler', 'Investor'])
+        && (!('address' in data) || isStr(data.address, 300))
+        && (!('companyName' in data) || isStr(data.companyName, 160))
+        && (!('city' in data) || isStr(data.city, 80))
+        && (!('notes' in data) || isStr(data.notes, 400))
+        && (!('updatedAt' in data) || isStr(data.updatedAt, 64));
     }
 
     function isValidAttendance(data) {
@@ -485,7 +491,7 @@ service cloud.firestore {
 
     function isValidSale(data) {
       return data.keys().hasAll(['id', 'orgId', 'createdByUid', 'invoiceNumber', 'customerId', 'customerName', 'saleType', 'date', 'items', 'grandTotal', 'paidAmount', 'remainingBalance', 'status'])
-        && data.keys().hasOnly(['id', 'orgId', 'createdByUid', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'saleType', 'date', 'items', 'subTotal', 'discount', 'tax', 'grandTotal', 'paidAmount', 'changeAmount', 'remainingBalance', 'paymentMethod', 'status', 'salesPerson', 'notes', 'installmentAccountId', 'idempotencyKey', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'createdByUid', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'customerCnic', 'customerAddress', 'saleType', 'date', 'items', 'subTotal', 'discount', 'tax', 'grandTotal', 'paidAmount', 'changeAmount', 'remainingBalance', 'paymentMethod', 'status', 'salesPerson', 'notes', 'installmentAccountId', 'idempotencyKey', 'updatedAt'])
         && isValidId(data.id)
         && isSameOrg(data)
         && isValidId(data.createdByUid)
@@ -500,6 +506,8 @@ service cloud.firestore {
         && data.remainingBalance is number && data.remainingBalance >= 0
         && data.status in ['Completed', 'Returned', 'Cancelled']
         && (!('customerPhone' in data) || isStr(data.customerPhone, 40))
+        && (!('customerCnic' in data) || isStr(data.customerCnic, 32))
+        && (!('customerAddress' in data) || isStr(data.customerAddress, 300))
         && (!('subTotal' in data) || data.subTotal is number)
         && (!('discount' in data) || data.discount is number)
         && (!('tax' in data) || data.tax is number)
@@ -532,7 +540,7 @@ service cloud.firestore {
 
     function isValidInstallment(data) {
       return data.keys().hasAll(['id', 'orgId', 'createdByUid', 'accountNumber', 'customerId', 'customerName', 'productId', 'cashPrice', 'totalFinancedPayable', 'remainingBalance', 'status', 'schedule'])
-        && data.keys().hasOnly(['id', 'orgId', 'createdByUid', 'accountNumber', 'customerId', 'customerName', 'customerFatherName', 'customerPhone', 'customerCnic', 'customerAddress', 'customerPhoto', 'productId', 'productName', 'productModel', 'productSerial', 'salesInvoiceNo', 'cashPrice', 'installmentPrice', 'downPayment', 'financedAmount', 'markupPercentage', 'markupAmount', 'totalFinancedPayable', 'totalPayableWithDown', 'durationMonths', 'monthlyInstallment', 'startDate', 'firstDueDate', 'guarantor1Name', 'guarantor1FatherName', 'guarantor1Phone', 'guarantor1Cnic', 'guarantor1Relation', 'guarantor1Address', 'guarantor2Name', 'guarantor2FatherName', 'guarantor2Phone', 'guarantor2Cnic', 'guarantor2Relation', 'guarantor2Address', 'locationSector', 'subArea', 'mobile2', 'profession', 'referenceName', 'slipNo', 'commitmentDate', 'rescheduleHistory', 'recoveryOfficerId', 'recoveryOfficerName', 'totalReceived', 'remainingBalance', 'status', 'schedule', 'notes', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'createdByUid', 'accountNumber', 'customerId', 'customerName', 'customerFatherName', 'customerPhone', 'customerCnic', 'customerAddress', 'customerPhoto', 'productId', 'productName', 'productModel', 'productSerial', 'engineNumber', 'chassisNumber', 'registrationNumber', 'salesInvoiceNo', 'cashPrice', 'installmentPrice', 'downPayment', 'financedAmount', 'markupPercentage', 'markupAmount', 'totalFinancedPayable', 'totalPayableWithDown', 'durationMonths', 'monthlyInstallment', 'startDate', 'firstDueDate', 'guarantor1Name', 'guarantor1FatherName', 'guarantor1Phone', 'guarantor1Cnic', 'guarantor1Relation', 'guarantor1Address', 'guarantor2Name', 'guarantor2FatherName', 'guarantor2Phone', 'guarantor2Cnic', 'guarantor2Relation', 'guarantor2Address', 'locationSector', 'subArea', 'mobile2', 'profession', 'referenceName', 'slipNo', 'commitmentDate', 'rescheduleHistory', 'recoveryOfficerId', 'recoveryOfficerName', 'totalReceived', 'remainingBalance', 'status', 'schedule', 'notes', 'updatedAt'])
         && isValidId(data.id)
         && isSameOrg(data)
         && isValidId(data.createdByUid)
@@ -553,6 +561,9 @@ service cloud.firestore {
         && (!('productName' in data) || isStr(data.productName, 200))
         && (!('productModel' in data) || isStr(data.productModel, 80))
         && (!('productSerial' in data) || isStr(data.productSerial, 120))
+        && (!('engineNumber' in data) || isStr(data.engineNumber, 120))
+        && (!('chassisNumber' in data) || isStr(data.chassisNumber, 120))
+        && (!('registrationNumber' in data) || isStr(data.registrationNumber, 120))
         && (!('salesInvoiceNo' in data) || isStr(data.salesInvoiceNo, 64))
         && (!('installmentPrice' in data) || data.installmentPrice is number)
         && (!('downPayment' in data) || data.downPayment is number)
@@ -847,7 +858,7 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow get: if isValidId(customerId) && (hasPermission('customers', 'VIEW') || hasPermission('pos', 'VIEW') || hasPermission('installments', 'VIEW'));
       allow list: if (hasPermission('customers', 'VIEW') || hasPermission('pos', 'VIEW') || hasPermission('installments', 'VIEW')) && isSameOrg(resource.data);
-      allow create: if isValidId(customerId) && isValidCustomer(incoming()) && incoming().createdByUid == request.auth.uid && (hasPermission('customers', 'CREATE') || hasPermission('installments', 'CREATE'));
+      allow create: if isValidId(customerId) && isValidCustomer(incoming()) && incoming().createdByUid == request.auth.uid && (hasPermission('customers', 'CREATE') || hasPermission('installments', 'CREATE') || hasPermission('pos', 'CREATE'));
       allow update: if isValidId(customerId) && isValidCustomer(incoming())
         && incoming().id == existing().id
         && incoming().orgId == existing().orgId
@@ -876,9 +887,9 @@ service cloud.firestore {
     }
 
     match /employees/{employeeId} {
-      allow get: if isValidId(employeeId) && (hasPermission('attendance', 'VIEW') || hasPermission('targets', 'VIEW'));
-      allow list: if (hasPermission('attendance', 'VIEW') || hasPermission('targets', 'VIEW')) && isSameOrg(resource.data);
-      allow create, update: if isValidId(employeeId) && isValidEmployee(incoming()) && (isOwner() || hasPermission('attendance', 'MANAGE'));
+      allow get: if isValidId(employeeId) && (hasPermission('attendance', 'VIEW') || hasPermission('targets', 'VIEW') || hasPermission('suppliers', 'VIEW') || hasPermission('purchases', 'VIEW') || hasPermission('installments', 'VIEW') || hasPermission('pos', 'VIEW'));
+      allow list: if (hasPermission('attendance', 'VIEW') || hasPermission('targets', 'VIEW') || hasPermission('suppliers', 'VIEW') || hasPermission('purchases', 'VIEW') || hasPermission('installments', 'VIEW') || hasPermission('pos', 'VIEW')) && isSameOrg(resource.data);
+      allow create, update: if isValidId(employeeId) && isValidEmployee(incoming()) && (isOwner() || hasPermission('attendance', 'MANAGE') || hasPermission('attendance', 'CREATE'));
       allow delete: if isValidId(employeeId) && isOwner();
     }
 
@@ -988,7 +999,7 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().orgId == existing().orgId
         && incoming().createdByUid == existing().createdByUid
-        && (isOwner() || (hasPermission('installments', 'EDIT') && incoming().diff(existing()).affectedKeys().hasOnly(['totalReceived', 'remainingBalance', 'status', 'schedule', 'notes', 'commitmentDate', 'rescheduleHistory', 'durationMonths', 'monthlyInstallment', 'updatedAt', 'customerFatherName', 'customerPhoto', 'guarantor1Name', 'guarantor1FatherName', 'guarantor1Phone', 'guarantor1Cnic', 'guarantor1Relation', 'guarantor1Address', 'guarantor2Name', 'guarantor2FatherName', 'guarantor2Phone', 'guarantor2Cnic', 'guarantor2Relation', 'guarantor2Address', 'recoveryOfficerId', 'recoveryOfficerName', 'locationSector', 'subArea', 'mobile2', 'profession', 'referenceName', 'slipNo'])));
+        && (isOwner() || (hasPermission('installments', 'EDIT') && incoming().diff(existing()).affectedKeys().hasOnly(['totalReceived', 'remainingBalance', 'status', 'schedule', 'notes', 'commitmentDate', 'rescheduleHistory', 'durationMonths', 'monthlyInstallment', 'updatedAt', 'customerFatherName', 'customerPhoto', 'guarantor1Name', 'guarantor1FatherName', 'guarantor1Phone', 'guarantor1Cnic', 'guarantor1Relation', 'guarantor1Address', 'guarantor2Name', 'guarantor2FatherName', 'guarantor2Phone', 'guarantor2Cnic', 'guarantor2Relation', 'guarantor2Address', 'recoveryOfficerId', 'recoveryOfficerName', 'locationSector', 'subArea', 'mobile2', 'profession', 'referenceName', 'slipNo', 'engineNumber', 'chassisNumber', 'registrationNumber'])));
       allow delete: if false;
     }
 
@@ -1012,17 +1023,17 @@ service cloud.firestore {
         && incoming().orgId == existing().orgId
         && (
           hasPermission('accounting', 'EDIT') ||
-          ((hasPermission('pos', 'CREATE') || hasPermission('pos', 'EDIT') || hasPermission('purchases', 'CREATE') || hasPermission('salesReturns', 'CREATE') || hasPermission('purchaseReturns', 'CREATE') || hasPermission('installments', 'CREATE') || hasPermission('installments', 'EDIT') || hasPermission('customers', 'EDIT') || hasPermission('cheques', 'EDIT'))
+          ((hasPermission('pos', 'CREATE') || hasPermission('pos', 'EDIT') || hasPermission('purchases', 'CREATE') || hasPermission('salesReturns', 'CREATE') || hasPermission('purchaseReturns', 'CREATE') || hasPermission('installments', 'CREATE') || hasPermission('installments', 'EDIT') || hasPermission('customers', 'EDIT') || hasPermission('cheques', 'EDIT') || hasPermission('attendance', 'EDIT') || hasPermission('attendance', 'MANAGE'))
             && incoming().diff(existing()).affectedKeys().hasOnly(['currentBalance']))
         );
       allow delete: if false;
     }
 
     match /vouchers/{voucherId} {
-      allow get: if isValidId(voucherId) && (hasPermission('accounting', 'VIEW') || hasPermission('ledgers', 'VIEW'));
-      allow list: if (hasPermission('accounting', 'VIEW') || hasPermission('ledgers', 'VIEW')) && isSameOrg(resource.data);
+      allow get: if isValidId(voucherId) && (hasPermission('accounting', 'VIEW') || hasPermission('ledgers', 'VIEW') || hasPermission('attendance', 'VIEW'));
+      allow list: if (hasPermission('accounting', 'VIEW') || hasPermission('ledgers', 'VIEW') || hasPermission('attendance', 'VIEW')) && isSameOrg(resource.data);
       allow create: if isValidId(voucherId) && isValidVoucher(incoming()) && incoming().createdByUid == request.auth.uid && (
-        hasPermission('accounting', 'CREATE') || hasPermission('pos', 'CREATE') || hasPermission('pos', 'EDIT') || hasPermission('purchases', 'CREATE') || hasPermission('salesReturns', 'CREATE') || hasPermission('purchaseReturns', 'CREATE') || hasPermission('installments', 'CREATE') || hasPermission('installments', 'EDIT') || hasPermission('customers', 'EDIT') || hasPermission('cheques', 'EDIT')
+        hasPermission('accounting', 'CREATE') || hasPermission('pos', 'CREATE') || hasPermission('pos', 'EDIT') || hasPermission('purchases', 'CREATE') || hasPermission('salesReturns', 'CREATE') || hasPermission('purchaseReturns', 'CREATE') || hasPermission('installments', 'CREATE') || hasPermission('installments', 'EDIT') || hasPermission('customers', 'EDIT') || hasPermission('cheques', 'EDIT') || hasPermission('attendance', 'EDIT') || hasPermission('attendance', 'MANAGE')
       );
       allow update: if isValidId(voucherId) && isValidVoucher(incoming())
         && existing().status == 'Posted'

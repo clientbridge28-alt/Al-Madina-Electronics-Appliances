@@ -1817,12 +1817,13 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(inst.accountNumber).toBe('INST-RPT-1');
 
     const instReports = getInstallmentReportsData('2027-01-15');
-    expect(Object.keys(instReports)).toHaveLength(20);
+    expect(Object.keys(instReports)).toHaveLength(21);
     expect(instReports.activeAccounts).toHaveLength(1);
     expect(instReports.dueToday).toHaveLength(1);
     expect(instReports.upcomingDues).toHaveLength(2);
     expect(instReports.guarantorDirectory[0].guarantor2Name).toBe('Tariq Aziz');
     expect(instReports.sectorWiseDistribution[0].sector).toBe('DHA Phase 5');
+    expect(instReports.officerAreaBreakdown[0].officerName).toBe('Salman');
     expect(instReports.agingBuckets.some(b => b.count > 0)).toBe(true);
     expect(instReports.riskExposureReport[0].riskTier).toBe('MEDIUM');
   });

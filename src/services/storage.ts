@@ -5,7 +5,7 @@ import {
   ShowroomSettings, User, UserRole, SerialUnit, StaffTask, TaskStatus,
   SalesReturn, PurchaseReturn, Warehouse, StockTransfer, StockAdjustmentRecord,
   InstallmentCommitment, CashBankBookRow, GeneralLedgerRow, BalanceSheetReport,
-  CashFlowReport, BalanceSheetSectionRow,
+  CashFlowReport, BalanceSheetSectionRow, MasterDirectoryType,
 } from '../types/erp';
 import {
   ORG_ID,
@@ -29,6 +29,7 @@ import {
   buildChequeClearanceVoucher,
   buildCustomerWasooliVoucher,
   buildDailyExpenseVoucher,
+  buildEmployeeLedgerVoucher,
   buildInstallmentCreationVoucher,
   buildInstallmentReceiptVoucher,
   buildPurchaseReturnVoucher,
@@ -269,13 +270,15 @@ export function applyCloudCollectionSnapshot(colName: CloudCollectionName, docs:
     cloudInitializedFlags.accountsReceived = true;
     if (docs.length > 0) {
       const sorted = [...docs].sort((a, b) => String(a.code).localeCompare(String(b.code)));
-      if (!sorted.some(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES)) {
-        const defaultDailyExpense = initialChartOfAccounts.find(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES);
-        if (defaultDailyExpense) {
-          sorted.push({ ...defaultDailyExpense, currentBalance: 0 });
-          sorted.sort((a, b) => String(a.code).localeCompare(String(b.code)));
+      for (const fallbackId of [ACCOUNT_IDS.DAILY_EXPENSES, ACCOUNT_IDS.EMPLOYEE_ADVANCES]) {
+        if (!sorted.some(a => a.id === fallbackId)) {
+          const defaultAcc = initialChartOfAccounts.find(a => a.id === fallbackId);
+          if (defaultAcc) {
+            sorted.push({ ...defaultAcc, currentBalance: 0 });
+          }
         }
       }
+      sorted.sort((a, b) => String(a.code).localeCompare(String(b.code)));
       db.accounts = sorted;
       cloudInitializedFlags.accounts = true;
     } else {
@@ -538,25 +541,132 @@ export function deleteSupplier(supplierId: string): void {
   logAuditAction('Suppliers', 'Delete Supplier', `Deleted supplier record: ${target?.companyName || safeId}`, safeId);
 }
 
-// ---------------- EMPLOYEES & ATTENDANCE ----------------
+// ---------------- WHATSAPP LINK & MASTER DIRECTORY ----------------
+
+export function formatPakistanWhatsAppUrl(phone?: string, message?: string): string {
+  const raw = String(phone || '').replace(/[^\d]/g, '');
+  let normalized = raw;
+  if (normalized.startsWith('00')) {
+    normalized = normalized.slice(2);
+  }
+  if (normalized.startsWith('0') && normalized.length >= 10) {
+    normalized = `92${normalized.slice(1)}`;
+  } else if (normalized.startsWith('3') && normalized.length === 10) {
+    normalized = `92${normalized}`;
+  }
+  if (!normalized || normalized.length < 10) {
+    return 'https://web.whatsapp.com/';
+  }
+  const base = `https://wa.me/${normalized}`;
+  return message ? `${base}?text=${encodeURIComponent(message)}` : base;
+}
+
+// ---------------- EMPLOYEES, MASTER DIRECTORY & ATTENDANCE ----------------
 
 export function getEmployees(): Employee[] {
   return getDatabase().employees;
 }
 
+export function getMasterDirectory(type?: MasterDirectoryType): Employee[] {
+  const list = getDatabase().employees || [];
+  if (!type) return list;
+  return list.filter(item => (item.directoryType || 'Employee') === type);
+}
+
 export function saveEmployee(employee: Employee): void {
   const db = getDatabase();
-  const payload = { ...employee, id: sanitizeDocId(employee.id), orgId: ORG_ID };
+  const safeId = sanitizeDocId(employee.id || `DIR-${Date.now().toString().slice(-5)}`);
+  const dirType: MasterDirectoryType = employee.directoryType || 'Employee';
+  const payload: Employee & { orgId?: string } = {
+    id: safeId,
+    orgId: ORG_ID,
+    name: String(employee.name || '').trim().slice(0, 120),
+    phone: String(employee.phone || '').trim().slice(0, 40),
+    cnic: String(employee.cnic || '').trim().slice(0, 32),
+    designation: String(employee.designation || dirType).trim().slice(0, 80) || dirType,
+    department: String(employee.department || dirType).trim().slice(0, 80) || dirType,
+    joiningDate: String(employee.joiningDate || new Date().toISOString().split('T')[0]).slice(0, 64),
+    salary: Math.max(0, Number(employee.salary) || 0),
+    status: employee.status || 'Active',
+    shift: String(employee.shift || (dirType === 'Employee' ? 'General (09:00 AM - 09:00 PM)' : 'Directory Contact')).trim().slice(0, 80),
+    directoryType: dirType,
+    updatedAt: new Date().toISOString(),
+  };
+  if (employee.fatherName?.trim()) payload.fatherName = employee.fatherName.trim().slice(0, 120);
+  if (employee.address?.trim()) payload.address = employee.address.trim().slice(0, 300);
+  if (employee.companyName?.trim()) payload.companyName = employee.companyName.trim().slice(0, 160);
+  if (employee.city?.trim()) payload.city = employee.city.trim().slice(0, 80);
+  if (employee.notes?.trim()) payload.notes = employee.notes.trim().slice(0, 400);
+
   const idx = db.employees.findIndex(e => e.id === payload.id);
   if (idx >= 0) {
     db.employees[idx] = payload;
-    logAuditAction('Employees', 'Edit Employee', `Updated employee: ${payload.name}`, payload.id);
+    logAuditAction('Master Directory', 'Edit Directory Entry', `Updated ${dirType}: ${payload.name}`, payload.id);
   } else {
     db.employees.unshift(payload);
-    logAuditAction('Employees', 'New Employee', `Registered employee: ${payload.name} as ${payload.designation}`, payload.id);
+    logAuditAction('Master Directory', 'New Directory Entry', `Registered ${dirType}: ${payload.name} (${payload.designation})`, payload.id);
   }
   saveDatabase(db);
   persistBatchIfLive([{ collection: 'employees', id: payload.id, data: payload }]);
+}
+
+export function ensureSupplierFromDirectoryMember(member: Employee): Supplier {
+  const db = getDatabase();
+  const dirSupplierId = sanitizeDocId(`SUP-DIR-${member.id}`);
+  const existing = db.suppliers.find(
+    s =>
+      s.id === dirSupplierId ||
+      (member.phone && s.phone.replace(/[^\d]/g, '') === member.phone.replace(/[^\d]/g, '') && member.phone.replace(/[^\d]/g, '').length >= 7) ||
+      s.companyName.toLowerCase() === (member.companyName || member.name).toLowerCase()
+  );
+  if (existing) return existing;
+
+  const created: Supplier = {
+    id: dirSupplierId,
+    companyName: (member.companyName?.trim() || member.name).slice(0, 180),
+    contactPerson: member.name.slice(0, 120),
+    phone: member.phone || '0300-0000000',
+    whatsapp: member.phone || '',
+    address: member.address || 'Showroom Master Directory',
+    city: member.city || 'Karachi',
+    openingBalance: 0,
+    currentBalance: 0,
+    paymentTerms: `${member.directoryType || 'Dealer'} Account`,
+    createdAt: new Date().toISOString().split('T')[0],
+  };
+  saveSupplier(created);
+  return created;
+}
+
+export function ensureCustomerFromDirectoryMember(member: Employee): Customer {
+  const db = getDatabase();
+  const dirCustId = sanitizeDocId(`CUST-DIR-${member.id}`);
+  const existing = db.customers.find(
+    c =>
+      c.id === dirCustId ||
+      (member.phone && c.phone.replace(/[^\d]/g, '') === member.phone.replace(/[^\d]/g, '') && member.phone.replace(/[^\d]/g, '').length >= 7) ||
+      c.name.toLowerCase() === (member.companyName || member.name).toLowerCase()
+  );
+  if (existing) return existing;
+
+  const created: Customer = {
+    id: dirCustId,
+    name: member.companyName?.trim() ? `${member.name} (${member.companyName.trim()})`.slice(0, 160) : member.name.slice(0, 160),
+    fatherName: member.fatherName || undefined,
+    phone: member.phone || '0300-0000000',
+    whatsapp: member.phone || undefined,
+    cnic: member.cnic || '',
+    address: member.address || 'Wholesale / Dealer Directory',
+    city: member.city || 'Karachi',
+    openingBalance: 0,
+    currentBalance: 0,
+    creditLimit: 2000000,
+    customerType: 'Wholesale',
+    createdAt: new Date().toISOString().split('T')[0],
+    notes: member.notes || `Linked from Master Directory (${member.directoryType || 'Dealer'})`,
+  };
+  saveCustomer(created);
+  return created;
 }
 
 export function getAttendance(): AttendanceRecord[] {
@@ -1379,6 +1489,9 @@ export function createInstallmentAccount(account: Omit<InstallmentAccount, 'id' 
   if (!newAccount.customerFatherName) delete newAccount.customerFatherName;
   if (!newAccount.subArea) delete newAccount.subArea;
   if (!newAccount.customerPhoto) delete newAccount.customerPhoto;
+  if (!newAccount.engineNumber) delete newAccount.engineNumber;
+  if (!newAccount.chassisNumber) delete newAccount.chassisNumber;
+  if (!newAccount.registrationNumber) delete newAccount.registrationNumber;
 
   const batchOps: BatchWriteOp[] = [{ collection: 'installments', id: newAccount.id, data: newAccount }];
 
@@ -1851,6 +1964,8 @@ export function recordDailyShopExpense(params: {
   paymentMethod?: 'Cash' | 'Bank';
   date?: string;
   description: string;
+  employeeId?: string;
+  employeeName?: string;
 }): Voucher {
   const db = getDatabase();
   const user = getActiveUser();
@@ -1887,17 +2002,34 @@ export function recordDailyShopExpense(params: {
   const date = params.date || new Date().toISOString().split('T')[0];
   const method = params.paymentMethod || 'Cash';
 
-  const voucher = buildDailyExpenseVoucher({
-    voucherNumber,
-    expenseAccountId: expAcc.id,
-    expenseAccountName: expAcc.name,
-    amount: amt,
-    paymentMethod: method,
-    date,
-    description: params.description.trim(),
-    createdBy: user.name,
-    uid,
-  });
+  const voucher = params.employeeId
+    ? buildEmployeeLedgerVoucher({
+        voucherNumber,
+        employeeId: params.employeeId,
+        employeeName: params.employeeName || 'Showroom Staff',
+        entryType: 'StaffExpense',
+        advanceAccountId: ACCOUNT_IDS.EMPLOYEE_ADVANCES,
+        advanceAccountName: 'Employee Advances & Staff Khata',
+        expenseAccountId: expAcc.id,
+        expenseAccountName: expAcc.name,
+        amount: amt,
+        paymentMethod: method,
+        date,
+        description: params.description.trim(),
+        createdBy: user.name,
+        uid,
+      })
+    : buildDailyExpenseVoucher({
+        voucherNumber,
+        expenseAccountId: expAcc.id,
+        expenseAccountName: expAcc.name,
+        amount: amt,
+        paymentMethod: method,
+        date,
+        description: params.description.trim(),
+        createdBy: user.name,
+        uid,
+      });
 
   db.accounts = applyVoucherToAccounts(db.accounts, voucher.entries);
   db.vouchers.unshift(voucher);
@@ -1913,10 +2045,246 @@ export function recordDailyShopExpense(params: {
   logAuditAction(
     'Accounting',
     'Daily Shop Expense',
-    `Recorded ${method} expense PKR ${amt.toLocaleString()} (${expAcc.name}): ${params.description.trim()}`,
+    `Recorded ${method} expense PKR ${amt.toLocaleString()} (${expAcc.name})${params.employeeName ? ` via ${params.employeeName}` : ''}: ${params.description.trim()}`,
     voucher.id
   );
   return voucher;
+}
+
+export function recordEmployeeKhataEntry(params: {
+  employeeId: string;
+  entryType: 'Advance' | 'Repayment' | 'SalaryDeduction' | 'StaffExpense';
+  amount: number;
+  paymentMethod?: 'Cash' | 'Bank';
+  date?: string;
+  description: string;
+}): Voucher {
+  const db = getDatabase();
+  const user = getActiveUser();
+  const uid = getActorUid();
+  const emp = db.employees.find(e => e.id === params.employeeId);
+  if (!emp) {
+    throw new Error('Selected employee/directory member was not found.');
+  }
+  const amt = roundMoney(params.amount);
+  if (amt <= 0) {
+    throw new Error('Amount must be greater than 0.');
+  }
+  if (!params.description?.trim()) {
+    throw new Error('Please enter description/narration for this employee khata entry.');
+  }
+
+  let advAcc = db.accounts.find(a => a.id === ACCOUNT_IDS.EMPLOYEE_ADVANCES);
+  if (!advAcc) {
+    const seedAdv = initialChartOfAccounts.find(a => a.id === ACCOUNT_IDS.EMPLOYEE_ADVANCES);
+    if (seedAdv && user.role === 'Owner') {
+      advAcc = { ...seedAdv, currentBalance: 0 };
+      db.accounts.push(advAcc);
+    } else {
+      advAcc = db.accounts.find(a => a.id === ACCOUNT_IDS.ACCOUNTS_RECEIVABLE) || db.accounts.find(a => a.category === 'Asset');
+    }
+  }
+  if (!advAcc) {
+    throw new Error('Employee Advances account was not found in Chart of Accounts.');
+  }
+
+  let expAcc = db.accounts.find(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES) || db.accounts.find(a => a.id === 'ACC-502');
+  const salaryAcc = db.accounts.find(a => a.id === 'ACC-504') || expAcc || advAcc;
+  if (!expAcc) {
+    const seedExp = initialChartOfAccounts.find(a => a.id === ACCOUNT_IDS.DAILY_EXPENSES);
+    if (seedExp && user.role === 'Owner') {
+      expAcc = { ...seedExp, currentBalance: 0 };
+      db.accounts.push(expAcc);
+    } else {
+      expAcc = db.accounts.find(a => a.category === 'Expense') || advAcc;
+    }
+  }
+
+  const prefix = params.entryType === 'Advance' ? 'EADV' : params.entryType === 'Repayment' ? 'EREC' : params.entryType === 'SalaryDeduction' ? 'ESAL' : 'EEXP';
+  const voucherNumber = `${prefix}-${Date.now().toString().slice(-6)}`;
+  const date = params.date || new Date().toISOString().split('T')[0];
+  const method = params.paymentMethod || 'Cash';
+
+  const voucher = buildEmployeeLedgerVoucher({
+    voucherNumber,
+    employeeId: emp.id,
+    employeeName: emp.name,
+    entryType: params.entryType,
+    advanceAccountId: advAcc.id,
+    advanceAccountName: advAcc.name,
+    expenseAccountId: params.entryType === 'SalaryDeduction' ? salaryAcc.id : expAcc.id,
+    expenseAccountName: params.entryType === 'SalaryDeduction' ? salaryAcc.name : expAcc.name,
+    amount: amt,
+    paymentMethod: method,
+    date,
+    description: params.description.trim(),
+    createdBy: user.name,
+    uid,
+  });
+
+  db.accounts = applyVoucherToAccounts(db.accounts, voucher.entries);
+  db.vouchers.unshift(voucher);
+
+  const batchOps: BatchWriteOp[] = [{ collection: 'vouchers', id: voucher.id, data: { ...voucher, orgId: ORG_ID } }];
+  for (const entry of voucher.entries) {
+    const acc = db.accounts.find(a => a.id === entry.accountId);
+    if (acc) batchOps.push({ collection: 'accounts', id: acc.id, data: { ...acc, orgId: ORG_ID } });
+  }
+
+  saveDatabase(db);
+  persistBatchIfLive(batchOps);
+  logAuditAction(
+    'Employee Khata',
+    `Employee ${params.entryType}`,
+    `Posted ${params.entryType} PKR ${amt.toLocaleString()} for ${emp.name} (${method}): ${params.description.trim()}`,
+    voucher.id
+  );
+  return voucher;
+}
+
+export function getEmployeeKhataEntries(employeeId?: string): Array<{
+  id: string;
+  voucherNumber: string;
+  date: string;
+  employeeId: string;
+  employeeName: string;
+  entryType: 'Advance' | 'Repayment' | 'SalaryDeduction' | 'StaffExpense';
+  debit: number;
+  credit: number;
+  expenseAmount: number;
+  runningAdvanceBalance: number;
+  paymentMethod: string;
+  narration: string;
+  createdBy: string;
+}> {
+  const vouchers = (getDatabase().vouchers || [])
+    .filter(v => v.status === 'Posted' && v.partyType === 'Employee' && (!employeeId || v.partyId === employeeId))
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+
+  const runningByEmp = new Map<string, number>();
+  const rows = vouchers.map(v => {
+    const empId = v.partyId || 'UNKNOWN';
+    const ref = v.sourceRef || '';
+    const entryType: 'Advance' | 'Repayment' | 'SalaryDeduction' | 'StaffExpense' =
+      ref === 'EMPKH-Repayment'
+        ? 'Repayment'
+        : ref === 'EMPKH-SalaryDeduction'
+          ? 'SalaryDeduction'
+          : ref === 'EMPKH-StaffExpense' || v.voucherNumber.startsWith('EXP-')
+            ? 'StaffExpense'
+            : 'Advance';
+
+    const debit = entryType === 'Advance' ? roundMoney(v.amount) : 0;
+    const credit = entryType === 'Repayment' || entryType === 'SalaryDeduction' ? roundMoney(v.amount) : 0;
+    const expenseAmount = entryType === 'StaffExpense' ? roundMoney(v.amount) : 0;
+    const prevBal = runningByEmp.get(empId) || 0;
+    const nextBal = roundMoney(prevBal + debit - credit);
+    runningByEmp.set(empId, nextBal);
+
+    return {
+      id: v.id,
+      voucherNumber: v.voucherNumber,
+      date: v.date,
+      employeeId: empId,
+      employeeName: v.partyName || 'Staff',
+      entryType,
+      debit,
+      credit,
+      expenseAmount,
+      runningAdvanceBalance: nextBal,
+      paymentMethod: v.paymentMethod || 'Cash',
+      narration: v.narration,
+      createdBy: v.createdBy,
+    };
+  });
+
+  return rows.reverse();
+}
+
+export function getEmployeeKhataSummary(): Array<{
+  employeeId: string;
+  employeeName: string;
+  designation: string;
+  totalAdvances: number;
+  totalRepaidOrAdjusted: number;
+  netAdvanceBalance: number;
+  staffPettyExpenses: number;
+}> {
+  const employees = getDatabase().employees || [];
+  const entries = getEmployeeKhataEntries();
+  return employees
+    .filter(e => (e.directoryType || 'Employee') === 'Employee' || entries.some(x => x.employeeId === e.id))
+    .map(emp => {
+      const mine = entries.filter(x => x.employeeId === emp.id);
+      const totalAdvances = roundMoney(mine.reduce((s, r) => s + r.debit, 0));
+      const totalRepaidOrAdjusted = roundMoney(mine.reduce((s, r) => s + r.credit, 0));
+      const staffPettyExpenses = roundMoney(mine.reduce((s, r) => s + r.expenseAmount, 0));
+      return {
+        employeeId: emp.id,
+        employeeName: emp.name,
+        designation: emp.designation,
+        totalAdvances,
+        totalRepaidOrAdjusted,
+        netAdvanceBalance: roundMoney(totalAdvances - totalRepaidOrAdjusted),
+        staffPettyExpenses,
+      };
+    });
+}
+
+export function getDailyPettyCashEntries(dateFilter?: string): {
+  entries: Array<{
+    id: string;
+    voucherNumber: string;
+    date: string;
+    category: 'Shop Petty Expense' | 'Staff Petty Expense' | 'Employee Cash Advance' | 'Operating Expense';
+    partyName: string;
+    paymentMethod: string;
+    amount: number;
+    narration: string;
+    createdBy: string;
+  }>;
+  totalCashOut: number;
+  totalBankOut: number;
+} {
+  const vouchers = (getDatabase().vouchers || []).filter(v => {
+    if (v.status !== 'Posted' || v.voucherType !== 'Payment Voucher') return false;
+    if (dateFilter && v.date !== dateFilter) return false;
+    return (
+      v.partyType === 'Expense' ||
+      v.partyType === 'Employee' ||
+      v.voucherNumber.startsWith('EXP-') ||
+      v.entries.some(e => e.accountId === ACCOUNT_IDS.DAILY_EXPENSES || e.accountId === ACCOUNT_IDS.EMPLOYEE_ADVANCES)
+    );
+  });
+
+  const entries = vouchers.map(v => {
+    const isAdvance = v.sourceRef === 'EMPKH-Advance' || v.voucherNumber.startsWith('EADV-');
+    const isStaffPetty = v.partyType === 'Employee' && !isAdvance;
+    const isDailyShop = v.voucherNumber.startsWith('EXP-') || v.entries.some(e => e.accountId === ACCOUNT_IDS.DAILY_EXPENSES);
+    return {
+      id: v.id,
+      voucherNumber: v.voucherNumber,
+      date: v.date,
+      category: (isAdvance
+        ? 'Employee Cash Advance'
+        : isStaffPetty
+          ? 'Staff Petty Expense'
+          : isDailyShop
+            ? 'Shop Petty Expense'
+            : 'Operating Expense') as 'Shop Petty Expense' | 'Staff Petty Expense' | 'Employee Cash Advance' | 'Operating Expense',
+      partyName: v.partyName || 'Showroom Cash Counter',
+      paymentMethod: v.paymentMethod || 'Cash',
+      amount: roundMoney(v.amount),
+      narration: v.narration,
+      createdBy: v.createdBy,
+    };
+  });
+
+  const totalCashOut = roundMoney(entries.filter(e => e.paymentMethod === 'Cash').reduce((s, e) => s + e.amount, 0));
+  const totalBankOut = roundMoney(entries.filter(e => e.paymentMethod !== 'Cash').reduce((s, e) => s + e.amount, 0));
+
+  return { entries, totalCashOut, totalBankOut };
 }
 
 export function reverseVoucher(voucherId: string, reason: string): Voucher {
@@ -2976,6 +3344,69 @@ export function getInstallmentReportsData(asOfDate: string = new Date().toISOStr
     status: a.status,
   }));
 
+  const officerAreaMap = new Map<
+    string,
+    {
+      key: string;
+      officerName: string;
+      referenceName: string;
+      sector: string;
+      subArea: string;
+      totalAccounts: number;
+      activeCount: number;
+      overdueCount: number;
+      months2Plus: number;
+      months3Plus: number;
+      months4Plus: number;
+      months6Plus: number;
+      months8Plus: number;
+      totalFinanced: number;
+      totalRecovered: number;
+      remainingBalance: number;
+    }
+  >();
+  for (const a of accounts) {
+    const officerName = a.recoveryOfficerName?.trim() || 'Unassigned';
+    const referenceName = a.referenceName?.trim() || 'Direct / Showroom';
+    const sector = a.locationSector?.trim() || 'General';
+    const subArea = a.subArea?.trim() || 'All Blocks';
+    const key = `${officerName}||${referenceName}||${sector}||${subArea}`;
+    const cur = officerAreaMap.get(key) || {
+      key,
+      officerName,
+      referenceName,
+      sector,
+      subArea,
+      totalAccounts: 0,
+      activeCount: 0,
+      overdueCount: 0,
+      months2Plus: 0,
+      months3Plus: 0,
+      months4Plus: 0,
+      months6Plus: 0,
+      months8Plus: 0,
+      totalFinanced: 0,
+      totalRecovered: 0,
+      remainingBalance: 0,
+    };
+    const unpaidMonths = getUnpaidOverdueMonthsCount(a, asOfDate);
+    cur.totalAccounts += 1;
+    if (a.status === 'Active') cur.activeCount += 1;
+    if (unpaidMonths > 0 || a.status === 'Overdue' || a.status === 'Defaulted') cur.overdueCount += 1;
+    if (unpaidMonths >= 2) cur.months2Plus += 1;
+    if (unpaidMonths >= 3) cur.months3Plus += 1;
+    if (unpaidMonths >= 4) cur.months4Plus += 1;
+    if (unpaidMonths >= 6) cur.months6Plus += 1;
+    if (unpaidMonths >= 8) cur.months8Plus += 1;
+    cur.totalFinanced = roundMoney(cur.totalFinanced + a.totalPayableWithDown);
+    cur.totalRecovered = roundMoney(cur.totalRecovered + a.totalReceived);
+    cur.remainingBalance = roundMoney(cur.remainingBalance + a.remainingBalance);
+    officerAreaMap.set(key, cur);
+  }
+  const officerAreaBreakdown = Array.from(officerAreaMap.values()).sort(
+    (a, b) => b.remainingBalance - a.remainingBalance || b.overdueCount - a.overdueCount
+  );
+
   return {
     activeAccounts,
     completedAccounts,
@@ -2997,6 +3428,7 @@ export function getInstallmentReportsData(asOfDate: string = new Date().toISOStr
     downPaymentSummary,
     riskExposureReport,
     customerPortfolioSummary,
+    officerAreaBreakdown,
   };
 }
 
