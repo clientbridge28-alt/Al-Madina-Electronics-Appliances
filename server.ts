@@ -46,14 +46,21 @@ const CANONICAL_OWNER_EMAIL = 'wr.electronic.official@gmail.com';
 const CANONICAL_OWNER_EMAILS: readonly string[] = [
   CANONICAL_OWNER_EMAIL,
   'wrelectronicsofficial@gmail.com',
+  'wr.electronicsofficial@gmail.com',
 ];
 const OWNER_ALERT_EMAIL = (process.env.OWNER_ALERT_EMAIL || CANONICAL_OWNER_EMAIL).trim().toLowerCase();
 const ORG_ID = 'al-madina-main';
 const GH_PAGES_BASE = '/Al-Madina-Electronics-Appliances';
 
 function isCanonicalOwnerEmail(email?: string | null): boolean {
-  const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized && CANONICAL_OWNER_EMAILS.includes(normalized));
+  const raw = String(email || '').trim().toLowerCase();
+  if (!raw) return false;
+  if (CANONICAL_OWNER_EMAILS.includes(raw)) return true;
+  if (raw.endsWith('@gmail.com')) {
+    const stripped = `${raw.split('@')[0].replace(/\./g, '')}@gmail.com`;
+    return stripped === 'wrelectronicsofficial@gmail.com' || stripped === 'wrelectronicofficial@gmail.com';
+  }
+  return false;
 }
 
 interface FirebaseAppletConfig {

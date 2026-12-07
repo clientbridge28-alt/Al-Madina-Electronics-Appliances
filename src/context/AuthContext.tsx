@@ -357,19 +357,35 @@ export type ProfileResolutionResult =
   | { allowed: true; profile: User; needsOwnerBootstrap: boolean; needsStaffBootstrap?: boolean }
   | { allowed: false; reason: string; securityEventType: string };
 
+export function isGoogleAuthUser(
+  fbUser: { providerData?: ReadonlyArray<{ providerId?: string | null }> } | null | undefined
+): boolean {
+  return Boolean(
+    fbUser &&
+      Array.isArray(fbUser.providerData) &&
+      fbUser.providerData.some(provider => provider?.providerId === 'google.com')
+  );
+}
+
 /**
  * RBAC resolution for Google-authenticated users:
- * - Requires emailVerified === true (satisfied by Google OAuth).
- * - Canonical OWNER_EMAIL (wrelectronicsofficial@gmail.com) bootstraps full Owner access.
- * - Any other Google account without an existing doc auto-provisions an active SalesStaff profile
- *   so any Google user can log in within seconds while Owner still controls roles, suspension & sessions.
- * - Explicitly suspended or deactivated existing accounts remain blocked.
+ * - Trusts Google OAuth sign-in immediately even if Firebase Auth carries emailVerified === false from a prior record.
+ * - Canonical Owner emails bootstrap full Owner access immediately.
+ * - Any other Google account without an active doc auto-provisions an active SalesStaff profile
+ *   so any Google user enters within seconds while Owner retains suspension/session controls.
  */
 export function resolveAuthenticatedProfile(
-  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'> & { photoURL?: string | null },
-  existingDoc: User | null
+  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'> & {
+    photoURL?: string | null;
+    providerData?: ReadonlyArray<{ providerId?: string | null }>;
+  },
+  existingDoc: User | null,
+  options?: { trustGoogleOAuth?: boolean }
 ): ProfileResolutionResult {
-  if (!fbUser.emailVerified) {
+  const isGoogleAuth = isGoogleAuthUser(fbUser) || Boolean(options?.trustGoogleOAuth);
+  const isVerifiedOrGoogle = Boolean(fbUser.emailVerified) || isGoogleAuth;
+
+  if (!isVerifiedOrGoogle) {
     return {
       allowed: false,
       reason: 'Email verification is required before accessing Al-Madina ERP.',
@@ -381,14 +397,29 @@ export function resolveAuthenticatedProfile(
   const isCanonicalOwner = isOwnerEmail(email);
 
   if (existingDoc) {
-    if (!isCanonicalOwner && (!existingDoc.active || existingDoc.suspended)) {
+    if (!isCanonicalOwner && existingDoc.suspended) {
       return {
         allowed: false,
-        reason: existingDoc.suspended
-          ? `Account Suspended: ${existingDoc.suspendedReason || 'Contact the Showroom Owner.'}`
-          : existingDoc.pendingApproval || existingDoc.customRoleName === 'Pending Approval'
-          ? 'Pending Approval: Your email is verified and your account is waiting for Showroom Owner activation.'
-          : 'Account Inactive: Ask the Showroom Owner to activate your profile.',
+        reason: `Account Suspended: ${existingDoc.suspendedReason || 'Contact the Showroom Owner.'}`,
+        securityEventType: 'SUSPENDED_OR_INACTIVE_LOGIN',
+      };
+    }
+
+    if (!isCanonicalOwner && !existingDoc.active) {
+      if (isGoogleAuth && existingDoc.pendingApproval) {
+        return {
+          allowed: true,
+          profile: buildDefaultGoogleStaffProfile({ ...fbUser, emailVerified: true }),
+          needsOwnerBootstrap: false,
+          needsStaffBootstrap: true,
+        };
+      }
+      return {
+        allowed: false,
+        reason:
+          existingDoc.pendingApproval || existingDoc.customRoleName === 'Pending Approval'
+            ? 'Pending Approval: Your email is verified and your account is waiting for Showroom Owner activation.'
+            : 'Account Inactive: Ask the Showroom Owner to activate your profile.',
         securityEventType: existingDoc.pendingApproval
           ? 'PENDING_APPROVAL_LOGIN'
           : 'SUSPENDED_OR_INACTIVE_LOGIN',
@@ -421,7 +452,7 @@ export function resolveAuthenticatedProfile(
   if (isCanonicalOwner) {
     return {
       allowed: true,
-      profile: buildCanonicalOwnerProfile(fbUser),
+      profile: buildCanonicalOwnerProfile({ ...fbUser, emailVerified: true }),
       needsOwnerBootstrap: true,
       needsStaffBootstrap: false,
     };
@@ -429,7 +460,7 @@ export function resolveAuthenticatedProfile(
 
   return {
     allowed: true,
-    profile: buildDefaultGoogleStaffProfile(fbUser),
+    profile: buildDefaultGoogleStaffProfile({ ...fbUser, emailVerified: true }),
     needsOwnerBootstrap: false,
     needsStaffBootstrap: true,
   };
@@ -491,6 +522,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const registeringUidRef = useRef<string | null>(null);
   const auditedSessionUidRef = useRef<string | null>(null);
   const preserveAuthErrorRef = useRef<boolean>(false);
+  const googleTrustedUidsRef = useRef<Set<string>>(new Set());
   const [superAdmin2faVerified, setSuperAdmin2faVerified] = useState(false);
 
   // Countdown timers for 60s OTP resend & email verification resend cooldowns
@@ -679,6 +711,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     activeSessionIdRef.current = null;
     activeAuthenticatedUidRef.current = null;
     sessionVersionSyncedRef.current = false;
+    googleTrustedUidsRef.current.clear();
     setSuperAdmin2faVerified(false);
     clearCloudSession();
     setFirebaseUser(null);
@@ -1008,10 +1041,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const evaluateFirebaseUser = async (fbUser: FirebaseUser) => {
     const normalizedEmail = (fbUser.email || '').trim().toLowerCase();
     const isCanonicalOwner = isOwnerEmail(normalizedEmail);
+    const trustGoogleOAuth =
+      isGoogleAuthUser(fbUser) ||
+      pendingLoginMethodRef.current === 'Google' ||
+      googleTrustedUidsRef.current.has(fbUser.uid);
+    const isVerifiedOrGoogle = Boolean(fbUser.emailVerified) || trustGoogleOAuth;
 
     // Instant <1s entry path for canonical Admin / Owner: never block login on Firestore or backend HTTP
-    if (isCanonicalOwner && fbUser.emailVerified) {
-      const ownerProfile = buildCanonicalOwnerProfile(fbUser);
+    if (isCanonicalOwner && isVerifiedOrGoogle) {
+      const ownerProfile = buildCanonicalOwnerProfile({ ...fbUser, emailVerified: true });
       activateAuthenticatedSession(fbUser, ownerProfile, false);
       void ensureOwnerBootstrapDocs(fbUser, ownerProfile);
       void authorizedApiFetch('/api/health')
@@ -1099,7 +1137,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    const resolution = resolveAuthenticatedProfile(fbUser, existingProfile);
+    const resolution = resolveAuthenticatedProfile(fbUser, existingProfile, {
+      trustGoogleOAuth,
+    });
     if (!resolution.allowed) {
       if (isCanonicalOwner) {
         void recordAdminLoginAudit({
@@ -1331,6 +1371,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const credential = await signInWithPopup(auth, provider);
       if (credential?.user) {
+        googleTrustedUidsRef.current.add(credential.user.uid);
         setFirebaseUser(credential.user);
         await runEvaluateFirebaseUser(credential.user);
       }
@@ -1904,6 +1945,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     activeSessionIdRef.current = null;
     activeAuthenticatedUidRef.current = null;
     sessionVersionSyncedRef.current = false;
+    googleTrustedUidsRef.current.clear();
     setSuperAdmin2faVerified(false);
     setAuthError(null);
     setMfaState({

@@ -2143,12 +2143,13 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     }
   });
 
-  it('22. Enforces wr.electronic.official@gmail.com as canonical Admin/Owner (with wrelectronicsofficial@gmail.com alias) and complete 21-module access', () => {
+  it('22. Enforces wr.electronic.official@gmail.com as canonical Admin/Owner (with wrelectronicsofficial & wr.electronicsofficial aliases) and complete 21-module access', () => {
     expect(OWNER_EMAIL).toBe('wr.electronic.official@gmail.com');
     expect(isOwnerEmail('wr.electronic.official@gmail.com')).toBe(true);
     expect(isOwnerEmail('WR.Electronic.Official@gmail.com')).toBe(true);
     expect(isOwnerEmail('wrelectronicsofficial@gmail.com')).toBe(true);
     expect(isOwnerEmail('WRElectronicsOfficial@gmail.com')).toBe(true);
+    expect(isOwnerEmail('wr.electronicsofficial@gmail.com')).toBe(true);
     expect(isOwnerEmail('clientbridge28@gmail.com')).toBe(false);
     expect(isOwnerEmail('cashier@almadina.pk')).toBe(false);
 
@@ -2173,13 +2174,32 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
         );
       }
     }
+
+    // Even if Firebase Auth returns emailVerified: false for a linked Google Admin account, Google Sign-In enters immediately
+    const googleAdminUnverifiedFlag = resolveAuthenticatedProfile(
+      {
+        uid: 'admin-uid-wr-2',
+        email: 'wr.electronicsofficial@gmail.com',
+        displayName: 'WR Electronics Official',
+        phoneNumber: null,
+        emailVerified: false,
+        providerData: [{ providerId: 'google.com' }],
+      },
+      null
+    );
+    expect(googleAdminUnverifiedFlag.allowed).toBe(true);
+    if (googleAdminUnverifiedFlag.allowed) {
+      expect(googleAdminUnverifiedFlag.profile.role).toBe('Owner');
+      expect(googleAdminUnverifiedFlag.profile.emailVerified).toBe(true);
+    }
   });
 
-  it('23. Enforces mandatory 2FA for wr.electronic.official@gmail.com (and alias) on SuperAdminView and stores/sorts AdminLoginAudit records with IP & timestamps', () => {
+  it('23. Enforces mandatory 2FA for wr.electronic.official@gmail.com (and aliases) on SuperAdminView and stores/sorts AdminLoginAudit records with IP & timestamps', () => {
     expect(requiresMandatorySuperAdmin2FA('wr.electronic.official@gmail.com')).toBe(true);
     expect(requiresMandatorySuperAdmin2FA(' WR.Electronic.Official@gmail.com ')).toBe(true);
     expect(requiresMandatorySuperAdmin2FA('wrelectronicsofficial@gmail.com')).toBe(true);
     expect(requiresMandatorySuperAdmin2FA(' WRElectronicsOfficial@gmail.com ')).toBe(true);
+    expect(requiresMandatorySuperAdmin2FA('wr.electronicsofficial@gmail.com')).toBe(true);
     expect(requiresMandatorySuperAdmin2FA('clientbridge28@gmail.com')).toBe(false);
     expect(requiresMandatorySuperAdmin2FA('cashier@almadina.pk')).toBe(false);
     expect(requiresMandatorySuperAdmin2FA(null)).toBe(false);
@@ -2788,6 +2808,23 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(unverified.allowed).toBe(false);
     if (!unverified.allowed) {
       expect(unverified.securityEventType).toBe('UNVERIFIED_EMAIL_LOGIN');
+    }
+
+    // Google OAuth users (google.com provider) with emailVerified=false enter immediately without verification block
+    const googleStaffUnverifiedFlag = resolveAuthenticatedProfile(
+      {
+        uid: 'u-google-staff',
+        email: 'newstaff@gmail.com',
+        displayName: 'Google Staff',
+        phoneNumber: null,
+        emailVerified: false,
+        providerData: [{ providerId: 'google.com' }],
+      },
+      null
+    );
+    expect(googleStaffUnverifiedFlag.allowed).toBe(true);
+    if (googleStaffUnverifiedFlag.allowed) {
+      expect(googleStaffUnverifiedFlag.profile.role).toBe('SalesStaff');
     }
 
     const pendingUser = resolveAuthenticatedProfile(

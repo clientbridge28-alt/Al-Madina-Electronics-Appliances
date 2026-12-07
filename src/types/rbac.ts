@@ -180,20 +180,40 @@ export const OWNER_EMAIL = 'wr.electronic.official@gmail.com';
 export const ADMIN_OWNER_EMAILS: readonly string[] = [
   OWNER_EMAIL,
   'wrelectronicsofficial@gmail.com',
+  'wr.electronicsofficial@gmail.com',
 ];
 export const MANDATORY_SUPERADMIN_2FA_EMAILS: readonly string[] = [
   OWNER_EMAIL,
   'wrelectronicsofficial@gmail.com',
+  'wr.electronicsofficial@gmail.com',
 ];
 
-export function isOwnerEmail(email?: string | null): boolean {
+function normalizeEmailForOwnerMatch(email?: string | null): string {
   const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized && ADMIN_OWNER_EMAILS.includes(normalized));
+  if (!normalized) return '';
+  if (normalized.endsWith('@gmail.com')) {
+    const [local, domain] = normalized.split('@');
+    return `${local.replace(/\./g, '')}@${domain}`;
+  }
+  return normalized;
+}
+
+const NORMALIZED_OWNER_EMAILS = new Set(ADMIN_OWNER_EMAILS.map(normalizeEmailForOwnerMatch));
+const NORMALIZED_2FA_EMAILS = new Set(MANDATORY_SUPERADMIN_2FA_EMAILS.map(normalizeEmailForOwnerMatch));
+
+export function isOwnerEmail(email?: string | null): boolean {
+  const raw = String(email || '').trim().toLowerCase();
+  if (!raw) return false;
+  return ADMIN_OWNER_EMAILS.includes(raw) || NORMALIZED_OWNER_EMAILS.has(normalizeEmailForOwnerMatch(raw));
 }
 
 export function requiresMandatorySuperAdmin2FA(email?: string | null): boolean {
-  const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized && MANDATORY_SUPERADMIN_2FA_EMAILS.includes(normalized));
+  const raw = String(email || '').trim().toLowerCase();
+  if (!raw) return false;
+  return (
+    MANDATORY_SUPERADMIN_2FA_EMAILS.includes(raw) ||
+    NORMALIZED_2FA_EMAILS.has(normalizeEmailForOwnerMatch(raw))
+  );
 }
 
 export const ORG_ID = 'al-madina-main';

@@ -28,14 +28,24 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isGoogleSignIn() {
+      return isSignedIn()
+        && ('firebase' in request.auth.token)
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
     function isEmailVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (request.auth.token.email_verified == true || isGoogleSignIn());
     }
 
     function isBootstrappedOwner() {
       return isEmailVerified()
         && request.auth.token.email is string
-        && request.auth.token.email.lower() in ['wr.electronic.official@gmail.com', 'wrelectronicsofficial@gmail.com'];
+        && request.auth.token.email.lower() in [
+          'wr.electronic.official@gmail.com',
+          'wrelectronicsofficial@gmail.com',
+          'wr.electronicsofficial@gmail.com'
+        ];
     }
 
     function isAdminDoc() {
@@ -814,7 +824,7 @@ service cloud.firestore {
         (isOwner()
           && incoming().uid == existing().uid
           && incoming().orgId == existing().orgId
-          && (incoming().role != 'Owner' || existing().role == 'Owner' || incoming().email.lower() in ['wr.electronic.official@gmail.com', 'wrelectronicsofficial@gmail.com'])) ||
+          && (incoming().role != 'Owner' || existing().role == 'Owner' || incoming().email.lower() in ['wr.electronic.official@gmail.com', 'wrelectronicsofficial@gmail.com', 'wr.electronicsofficial@gmail.com'])) ||
         (request.auth.uid == userId
           && incoming().uid == existing().uid
           && incoming().orgId == existing().orgId
