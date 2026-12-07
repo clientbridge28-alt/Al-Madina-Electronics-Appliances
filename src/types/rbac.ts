@@ -176,13 +176,19 @@ export interface AdminLoginAudit {
   timestamp: string;
 }
 
-export const OWNER_EMAIL = 'wrelectronicsofficial@gmail.com';
-export const ADMIN_OWNER_EMAILS: readonly string[] = [OWNER_EMAIL];
-export const MANDATORY_SUPERADMIN_2FA_EMAILS: readonly string[] = [OWNER_EMAIL];
+export const OWNER_EMAIL = 'wr.electronic.official@gmail.com';
+export const ADMIN_OWNER_EMAILS: readonly string[] = [
+  OWNER_EMAIL,
+  'wrelectronicsofficial@gmail.com',
+];
+export const MANDATORY_SUPERADMIN_2FA_EMAILS: readonly string[] = [
+  OWNER_EMAIL,
+  'wrelectronicsofficial@gmail.com',
+];
 
 export function isOwnerEmail(email?: string | null): boolean {
   const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized && normalized === OWNER_EMAIL);
+  return Boolean(normalized && ADMIN_OWNER_EMAILS.includes(normalized));
 }
 
 export function requiresMandatorySuperAdmin2FA(email?: string | null): boolean {

@@ -214,7 +214,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 </button>
 
                 <p className="text-center text-[11px] text-slate-500">
-                  Any Google account signs in immediately. Live online/offline session activity is synced with the Showroom Admin.
+                  Sign in with any Google account. Admin (<strong>{OWNER_EMAIL}</strong>) receives full Owner access immediately.
                 </p>
               </div>
             )}

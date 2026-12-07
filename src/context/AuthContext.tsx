@@ -482,11 +482,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const latestIdTokenRef = useRef<string | null>(null);
   const pendingMfaRef = useRef<{ fbUser: FirebaseUser; profile: User } | null>(null);
   const activeSessionVersionRef = useRef<number>(1);
+  const sessionVersionSyncedRef = useRef<boolean>(false);
+  const activeAuthenticatedUidRef = useRef<string | null>(null);
+  const evaluatingRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const mfaVerifiedForUidRef = useRef<string | null>(null);
   const pendingLoginMethodRef = useRef<'Google' | 'Email/Password' | null>(null);
   const registeringUidRef = useRef<string | null>(null);
   const auditedSessionUidRef = useRef<string | null>(null);
+  const preserveAuthErrorRef = useRef<boolean>(false);
   const [superAdmin2faVerified, setSuperAdmin2faVerified] = useState(false);
 
   // Countdown timers for 60s OTP resend & email verification resend cooldowns
@@ -673,18 +677,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     pendingLoginMethodRef.current = null;
     auditedSessionUidRef.current = null;
     activeSessionIdRef.current = null;
+    activeAuthenticatedUidRef.current = null;
+    sessionVersionSyncedRef.current = false;
     setSuperAdmin2faVerified(false);
     clearCloudSession();
     setFirebaseUser(null);
     setStaffUser(null);
+    preserveAuthErrorRef.current = true;
     setAuthError(message);
     if (auth) {
       await withTimeout(signOut(auth), 4000, 'Sign out timed out.').catch(() => {});
     }
+    preserveAuthErrorRef.current = false;
     setStatus('unauthenticated');
   };
 
-  const activateAuthenticatedSession = (fbUser: FirebaseUser, profile: User) => {
+  const activateAuthenticatedSession = (
+    fbUser: FirebaseUser,
+    profile: User,
+    sessionVersionKnown = true
+  ) => {
     const isOwnerAccount =
       profile.role === 'Owner' || isOwnerEmail(fbUser.email);
 
@@ -708,6 +720,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     activeSessionVersionRef.current = Number(hydratedUser.sessionVersion || 1);
+    sessionVersionSyncedRef.current = sessionVersionKnown;
+    activeAuthenticatedUidRef.current = fbUser.uid;
+    setFirebaseUser(fbUser);
     setStaffUser(hydratedUser);
     setCloudSessionUser(hydratedUser);
     setStatus('authenticated');
@@ -859,7 +874,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           const newVersion = Number(updated.sessionVersion || 1);
-          if (newVersion > activeSessionVersionRef.current) {
+          if (!sessionVersionSyncedRef.current) {
+            sessionVersionSyncedRef.current = true;
+            activeSessionVersionRef.current = newVersion;
+          } else if (newVersion > activeSessionVersionRef.current) {
             forceRevokedSignOut(
               'Session Revoked: Permissions or sessions were reset by the Showroom Owner. Please sign in again.'
             );
@@ -990,8 +1008,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const evaluateFirebaseUser = async (fbUser: FirebaseUser) => {
     const normalizedEmail = (fbUser.email || '').trim().toLowerCase();
     const isCanonicalOwner = isOwnerEmail(normalizedEmail);
+
+    // Instant <1s entry path for canonical Admin / Owner: never block login on Firestore or backend HTTP
+    if (isCanonicalOwner && fbUser.emailVerified) {
+      const ownerProfile = buildCanonicalOwnerProfile(fbUser);
+      activateAuthenticatedSession(fbUser, ownerProfile, false);
+      void ensureOwnerBootstrapDocs(fbUser, ownerProfile);
+      void authorizedApiFetch('/api/health')
+        .then(r => (r.ok ? r.json() : null))
+        .then(json => {
+          if (json) setOwnerOtpAutoEnforced(Boolean(json?.smtpConfigured));
+        })
+        .catch(() => {});
+      return;
+    }
+
     let existingProfile: User | null = null;
     let inviteDoc: StaffInvite | null = null;
+    let profileLoadedFromCloud = false;
 
     if (db) {
       try {
@@ -1002,12 +1036,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? getDoc(doc(db, 'staffInvites', normalizedEmail))
               : Promise.resolve(null),
           ]),
-          2500,
+          900,
           'Cloud Firestore profile lookup timed out.'
         );
 
-        if (userResult.status === 'fulfilled' && userResult.value?.exists()) {
-          existingProfile = userResult.value.data() as User;
+        if (userResult.status === 'fulfilled') {
+          profileLoadedFromCloud = true;
+          if (userResult.value?.exists()) {
+            existingProfile = userResult.value.data() as User;
+          }
         }
         if (
           inviteResult.status === 'fulfilled' &&
@@ -1053,11 +1090,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             createdAt: existingProfile?.createdAt || inviteDoc.createdAt || now,
             updatedAt: now,
           });
-          await withTimeout(
-            setDoc(doc(db, 'users', fbUser.uid), newStaffDoc, { merge: true }),
-            2500,
-            'Staff profile activation timed out.'
-          );
+          void setDoc(doc(db, 'users', fbUser.uid), newStaffDoc, { merge: true }).catch(() => {});
           void deleteDoc(doc(db, 'staffInvites', normalizedEmail)).catch(() => {});
           existingProfile = newStaffDoc;
         }
@@ -1086,41 +1119,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    // Write staff profile in background so user enters ERP immediately without waiting on network writes
     if (resolution.needsOwnerBootstrap) {
       void ensureOwnerBootstrapDocs(fbUser, resolution.profile);
     } else if (resolution.needsStaffBootstrap && db) {
       const firestoreDb = db;
       const cleanProfile = stripUndefined(resolution.profile);
-      await withTimeout(
-        Promise.allSettled([
-          setDoc(doc(firestoreDb, 'users', fbUser.uid), cleanProfile, { merge: true }),
-          setDoc(
-            doc(firestoreDb, 'users_public', fbUser.uid),
-            {
-              uid: fbUser.uid,
-              orgId: ORG_ID,
-              name: cleanProfile.name,
-              role: 'SalesStaff',
-              active: true,
-            },
-            { merge: true }
-          ),
-        ]),
-        2500,
-        'Google profile initialization timed out.'
-      ).catch(err => {
+      void Promise.allSettled([
+        setDoc(doc(firestoreDb, 'users', fbUser.uid), cleanProfile, { merge: true }),
+        setDoc(
+          doc(firestoreDb, 'users_public', fbUser.uid),
+          {
+            uid: fbUser.uid,
+            orgId: ORG_ID,
+            name: cleanProfile.name,
+            role: 'SalesStaff',
+            active: true,
+          },
+          { merge: true }
+        ),
+      ]).catch(err => {
         console.warn('Google staff profile write warning:', err);
       });
-    }
-
-    // Check SMTP availability in background for SuperAdminView 2FA OTP without slowing login
-    if (isCanonicalOwner) {
-      void authorizedApiFetch('/api/health')
-        .then(r => (r.ok ? r.json() : null))
-        .then(json => {
-          if (json) setOwnerOtpAutoEnforced(Boolean(json?.smtpConfigured));
-        })
-        .catch(() => {});
     }
 
     const requireLoginMfa = resolveLoginMfaPolicy({
@@ -1138,7 +1158,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    activateAuthenticatedSession(fbUser, resolution.profile);
+    activateAuthenticatedSession(
+      fbUser,
+      resolution.profile,
+      profileLoadedFromCloud && Boolean(existingProfile)
+    );
+  };
+
+  const runEvaluateFirebaseUser = (fbUser: FirebaseUser): Promise<void> => {
+    if (activeAuthenticatedUidRef.current === fbUser.uid) {
+      return Promise.resolve();
+    }
+    if (evaluatingRef.current?.uid === fbUser.uid) {
+      return evaluatingRef.current.promise;
+    }
+    const promise = evaluateFirebaseUser(fbUser).finally(() => {
+      if (evaluatingRef.current?.uid === fbUser.uid) {
+        evaluatingRef.current = null;
+      }
+    });
+    evaluatingRef.current = { uid: fbUser.uid, promise };
+    return promise;
   };
 
   useEffect(() => {
@@ -1156,8 +1196,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    const firebaseAuth = auth;
     let isMounted = true;
     let authSettled = false;
+    let unsubAuth: (() => void) | null = null;
 
     const startupWatchdog = setTimeout(() => {
       if (!isMounted || authSettled) return;
@@ -1170,86 +1212,108 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setStatus('unauthenticated');
     }, 6000);
 
-    // Strictly enforce inMemoryPersistence so reloads/new tabs NEVER auto-login
-    setPersistence(auth, inMemoryPersistence).catch(err => {
-      console.warn('Could not set inMemoryPersistence:', err);
-    });
+    const initAuth = async () => {
+      // Strictly enforce inMemoryPersistence once before attaching listener so reloads NEVER auto-login
+      await setPersistence(firebaseAuth, inMemoryPersistence).catch(err => {
+        console.warn('Could not set inMemoryPersistence:', err);
+      });
 
-    getRedirectResult(auth).catch(err => {
-      if (err && isMounted) {
-        setAuthError(mapFirebaseAuthError(err, 'google'));
-      }
-    });
+      if (!isMounted) return;
 
-    const unsubAuth = onAuthStateChanged(
-      auth,
-      async fbUser => {
-        authSettled = true;
-        clearTimeout(startupWatchdog);
-        if (!isMounted) return;
+      unsubAuth = onAuthStateChanged(
+        firebaseAuth,
+        async fbUser => {
+          authSettled = true;
+          clearTimeout(startupWatchdog);
+          if (!isMounted) return;
 
-        try {
-          cleanupSubscriptions();
-          pendingMfaRef.current = null;
-          setAuthError(null);
+          try {
+            if (!fbUser) {
+              cleanupSubscriptions();
+              pendingMfaRef.current = null;
+              if (!preserveAuthErrorRef.current) {
+                setAuthError(null);
+              }
+              mfaVerifiedForUidRef.current = null;
+              auditedSessionUidRef.current = null;
+              activeSessionIdRef.current = null;
+              activeAuthenticatedUidRef.current = null;
+              sessionVersionSyncedRef.current = false;
+              setSuperAdmin2faVerified(false);
+              setFirebaseUser(null);
+              setStaffUser(null);
+              clearCloudSession();
+              setConnectionStatus({
+                online: false,
+                message: 'Firebase SDK ready (sign in to connect to Cloud Firestore).',
+              });
+              setStatus('unauthenticated');
+              return;
+            }
 
-          if (!fbUser) {
-            mfaVerifiedForUidRef.current = null;
-            auditedSessionUidRef.current = null;
-            activeSessionIdRef.current = null;
-            setSuperAdmin2faVerified(false);
-            setFirebaseUser(null);
+            if (registeringUidRef.current === fbUser.uid) {
+              return;
+            }
+
+            // Skip re-evaluating if this UID is already authenticated or actively evaluating via signInWithGoogle
+            if (activeAuthenticatedUidRef.current === fbUser.uid) {
+              return;
+            }
+
+            if (auditedSessionUidRef.current && auditedSessionUidRef.current !== fbUser.uid) {
+              setSuperAdmin2faVerified(false);
+              auditedSessionUidRef.current = null;
+            }
+
+            setAuthError(null);
+            setFirebaseUser(fbUser);
+            testConnection()
+              .then(res => {
+                if (isMounted) setConnectionStatus(res);
+              })
+              .catch(() => {});
+            await runEvaluateFirebaseUser(fbUser);
+          } catch (err: any) {
+            console.error('Auth state evaluation error:', err);
+            if (!isMounted) return;
+            cleanupSubscriptions();
+            activeAuthenticatedUidRef.current = null;
             setStaffUser(null);
             clearCloudSession();
-            setConnectionStatus({
-              online: false,
-              message: 'Firebase SDK ready (sign in to connect to Cloud Firestore).',
-            });
+            setAuthError(err?.message || 'Unable to verify authentication session. Please sign in again.');
             setStatus('unauthenticated');
-            return;
           }
-
-          // While registerWithEmail is finishing updateProfile + pending Firestore write + sendEmailVerification, wait for it
-          if (registeringUidRef.current === fbUser.uid) {
-            return;
-          }
-
-          if (auditedSessionUidRef.current && auditedSessionUidRef.current !== fbUser.uid) {
-            setSuperAdmin2faVerified(false);
-            auditedSessionUidRef.current = null;
-          }
-
-          setFirebaseUser(fbUser);
-          testConnection()
-            .then(res => {
-              if (isMounted) setConnectionStatus(res);
-            })
-            .catch(() => {});
-          await evaluateFirebaseUser(fbUser);
-        } catch (err: any) {
-          console.error('Auth state evaluation error:', err);
+        },
+        err => {
+          authSettled = true;
+          clearTimeout(startupWatchdog);
           if (!isMounted) return;
-          cleanupSubscriptions();
-          setStaffUser(null);
-          clearCloudSession();
-          setAuthError(err?.message || 'Unable to verify authentication session. Please sign in again.');
+          console.error('Firebase onAuthStateChanged error:', err);
+          setAuthError(mapFirebaseAuthError(err, 'email'));
           setStatus('unauthenticated');
         }
-      },
-      err => {
-        authSettled = true;
-        clearTimeout(startupWatchdog);
-        if (!isMounted) return;
-        console.error('Firebase onAuthStateChanged error:', err);
-        setAuthError(mapFirebaseAuthError(err, 'email'));
-        setStatus('unauthenticated');
-      }
-    );
+      );
+
+      getRedirectResult(firebaseAuth)
+        .then(res => {
+          if (res?.user && isMounted) {
+            setFirebaseUser(res.user);
+            void runEvaluateFirebaseUser(res.user);
+          }
+        })
+        .catch(err => {
+          if (err && isMounted) {
+            setAuthError(mapFirebaseAuthError(err, 'google'));
+          }
+        });
+    };
+
+    void initAuth();
 
     return () => {
       isMounted = false;
       clearTimeout(startupWatchdog);
-      unsubAuth();
+      unsubAuth?.();
       cleanupSubscriptions();
     };
   }, []);
@@ -1262,11 +1326,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setAuthError(null);
     pendingLoginMethodRef.current = 'Google';
-    await setPersistence(auth, inMemoryPersistence).catch(() => {});
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
-      await signInWithPopup(auth, provider);
+      const credential = await signInWithPopup(auth, provider);
+      if (credential?.user) {
+        setFirebaseUser(credential.user);
+        await runEvaluateFirebaseUser(credential.user);
+      }
     } catch (err: unknown) {
       pendingLoginMethodRef.current = null;
       const formatted = mapFirebaseAuthError(err, 'google');
@@ -1835,6 +1902,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     pendingLoginMethodRef.current = null;
     auditedSessionUidRef.current = null;
     activeSessionIdRef.current = null;
+    activeAuthenticatedUidRef.current = null;
+    sessionVersionSyncedRef.current = false;
     setSuperAdmin2faVerified(false);
     setAuthError(null);
     setMfaState({

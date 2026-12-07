@@ -128,7 +128,7 @@ import {
 } from '../context/AuthContext';
 import { computePresenceFromRaw } from '../services/presence';
 import { computeEffectiveUserPresence, PRESENCE_STALE_MS } from '../components/admin/SuperAdminView';
-import { buildFullOwnerPermissions, ERP_MODULE_DEFINITIONS, getDefaultPermissionsForRole, isOwnerEmail, requiresMandatorySuperAdmin2FA } from '../types/rbac';
+import { buildFullOwnerPermissions, ERP_MODULE_DEFINITIONS, getDefaultPermissionsForRole, isOwnerEmail, OWNER_EMAIL, requiresMandatorySuperAdmin2FA } from '../types/rbac';
 import type { ChequeRecord, Customer, InstallmentAccount, Product, Supplier } from '../types/erp';
 
 function seedCleanFixtures(): { customer: Customer; supplier: Supplier; product: Product } {
@@ -2094,7 +2094,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     const ownerFallback = resolveAuthenticatedProfile(
       {
         uid: 'owner-uid-1',
-        email: 'wrelectronicsofficial@gmail.com',
+        email: 'wr.electronic.official@gmail.com',
         displayName: 'WR Electronics Official',
         phoneNumber: null,
         emailVerified: true,
@@ -2143,7 +2143,10 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     }
   });
 
-  it('22. Enforces wrelectronicsofficial@gmail.com as the sole canonical Admin/Owner with complete 21-module access', () => {
+  it('22. Enforces wr.electronic.official@gmail.com as canonical Admin/Owner (with wrelectronicsofficial@gmail.com alias) and complete 21-module access', () => {
+    expect(OWNER_EMAIL).toBe('wr.electronic.official@gmail.com');
+    expect(isOwnerEmail('wr.electronic.official@gmail.com')).toBe(true);
+    expect(isOwnerEmail('WR.Electronic.Official@gmail.com')).toBe(true);
     expect(isOwnerEmail('wrelectronicsofficial@gmail.com')).toBe(true);
     expect(isOwnerEmail('WRElectronicsOfficial@gmail.com')).toBe(true);
     expect(isOwnerEmail('clientbridge28@gmail.com')).toBe(false);
@@ -2152,7 +2155,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     const canonicalOwner = resolveAuthenticatedProfile(
       {
         uid: 'admin-uid-wr',
-        email: 'wrelectronicsofficial@gmail.com',
+        email: 'wr.electronic.official@gmail.com',
         displayName: 'WR Electronics Official',
         phoneNumber: null,
         emailVerified: true,
@@ -2162,7 +2165,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(canonicalOwner.allowed).toBe(true);
     if (canonicalOwner.allowed) {
       expect(canonicalOwner.profile.role).toBe('Owner');
-      expect(canonicalOwner.profile.email).toBe('wrelectronicsofficial@gmail.com');
+      expect(canonicalOwner.profile.email).toBe('wr.electronic.official@gmail.com');
       expect(canonicalOwner.needsOwnerBootstrap).toBe(true);
       for (const mod of ERP_MODULE_DEFINITIONS) {
         expect(canonicalOwner.profile.permissions?.[mod.key]).toEqual(
@@ -2172,7 +2175,9 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     }
   });
 
-  it('23. Enforces mandatory 2FA for wrelectronicsofficial@gmail.com on SuperAdminView and stores/sorts AdminLoginAudit records with IP & timestamps', () => {
+  it('23. Enforces mandatory 2FA for wr.electronic.official@gmail.com (and alias) on SuperAdminView and stores/sorts AdminLoginAudit records with IP & timestamps', () => {
+    expect(requiresMandatorySuperAdmin2FA('wr.electronic.official@gmail.com')).toBe(true);
+    expect(requiresMandatorySuperAdmin2FA(' WR.Electronic.Official@gmail.com ')).toBe(true);
     expect(requiresMandatorySuperAdmin2FA('wrelectronicsofficial@gmail.com')).toBe(true);
     expect(requiresMandatorySuperAdmin2FA(' WRElectronicsOfficial@gmail.com ')).toBe(true);
     expect(requiresMandatorySuperAdmin2FA('clientbridge28@gmail.com')).toBe(false);
@@ -2182,7 +2187,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     const cloudAuditPayload = buildCloudDocPayload('adminLoginAudits', 'ADMAUDIT-100', {
       id: 'ADMAUDIT-100',
       uid: 'admin-uid-wr',
-      email: 'wrelectronicsofficial@gmail.com',
+      email: 'wr.electronic.official@gmail.com',
       userName: 'Al-Madina Showroom Admin',
       role: 'Owner',
       eventType: 'ADMIN_2FA_PASSED',
@@ -2773,7 +2778,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     const unverified = resolveAuthenticatedProfile(
       {
         uid: 'u-unverified',
-        email: 'wrelectronicsofficial@gmail.com',
+        email: 'wr.electronic.official@gmail.com',
         displayName: 'WR Electronics Official',
         phoneNumber: null,
         emailVerified: false,

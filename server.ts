@@ -42,15 +42,18 @@ function resolveServerPort(): number {
 }
 
 const PORT = resolveServerPort();
-const CANONICAL_OWNER_EMAIL = 'wrelectronicsofficial@gmail.com';
-const CANONICAL_OWNER_EMAILS: readonly string[] = [CANONICAL_OWNER_EMAIL];
+const CANONICAL_OWNER_EMAIL = 'wr.electronic.official@gmail.com';
+const CANONICAL_OWNER_EMAILS: readonly string[] = [
+  CANONICAL_OWNER_EMAIL,
+  'wrelectronicsofficial@gmail.com',
+];
 const OWNER_ALERT_EMAIL = (process.env.OWNER_ALERT_EMAIL || CANONICAL_OWNER_EMAIL).trim().toLowerCase();
 const ORG_ID = 'al-madina-main';
 const GH_PAGES_BASE = '/Al-Madina-Electronics-Appliances';
 
 function isCanonicalOwnerEmail(email?: string | null): boolean {
   const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized && normalized === CANONICAL_OWNER_EMAIL);
+  return Boolean(normalized && CANONICAL_OWNER_EMAILS.includes(normalized));
 }
 
 interface FirebaseAppletConfig {
