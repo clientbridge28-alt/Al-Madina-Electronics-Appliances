@@ -30,6 +30,7 @@ import {
   type PermissionAction,
   type PermissionsMatrix,
   type RoleTemplate,
+  type UserSession,
 } from '../../types/rbac';
 import type { User } from '../../types/erp';
 import { authorizedApiFetch, getFirebaseRuntimeDiagnostics } from '../../services/firebase';
@@ -41,6 +42,68 @@ import {
 } from '../../services/firestoreSync';
 import { subscribeAllUserPresence, type UserPresenceSnapshot } from '../../services/presence';
 import { computeCanonicalSnapshotChecksum, parseBackupWorkbookForRestore } from '../../services/excelService';
+
+export const PRESENCE_STALE_MS = 90_000;
+
+export interface EffectiveUserPresence {
+  online: boolean;
+  activeConnections: number;
+  lastSeenAt: string | null;
+  statusLabel: 'Online — Working Now' | 'Offline — Closed / Signed Out';
+  source: 'RTDB' | 'Firestore Session' | 'Heartbeat' | 'Offline';
+}
+
+export function computeEffectiveUserPresence(
+  user: Pick<User, 'lastSeen' | 'lastLogin' | 'presenceStatus'>,
+  rtdbPresence?: UserPresenceSnapshot | null,
+  userSessions: UserSession[] = [],
+  nowMs: number = Date.now()
+): EffectiveUserPresence {
+  const activeFreshSessions = userSessions.filter(s => {
+    if (s.revoked) return false;
+    const ts = Date.parse(s.lastActiveAt || s.createdAt || '');
+    return Number.isFinite(ts) && nowMs - ts < PRESENCE_STALE_MS;
+  });
+
+  const userLastSeenMs = Date.parse(user.lastSeen || '');
+  const userDocOnlineFresh =
+    user.presenceStatus === 'online' &&
+    Number.isFinite(userLastSeenMs) &&
+    nowMs - userLastSeenMs < PRESENCE_STALE_MS;
+
+  const rtdbOnline = Boolean(rtdbPresence?.online);
+  const online = rtdbOnline || activeFreshSessions.length > 0 || userDocOnlineFresh;
+
+  const candidateDates = [
+    rtdbPresence?.lastOnlineAt || null,
+    user.lastSeen || null,
+    user.lastLogin || null,
+    ...userSessions.map(s => s.lastActiveAt || s.createdAt || null),
+  ].filter((d): d is string => Boolean(d && Number.isFinite(Date.parse(d))));
+
+  candidateDates.sort((a, b) => Date.parse(b) - Date.parse(a));
+  const lastSeenAt = candidateDates[0] || null;
+
+  const activeConnections = online
+    ? Math.max(rtdbPresence?.activeConnections || 0, activeFreshSessions.length, 1)
+    : 0;
+
+  const source: EffectiveUserPresence['source'] = rtdbOnline
+    ? 'RTDB'
+    : activeFreshSessions.length > 0
+    ? 'Firestore Session'
+    : userDocOnlineFresh
+    ? 'Heartbeat'
+    : 'Offline';
+
+  return {
+    online,
+    activeConnections,
+    lastSeenAt,
+    statusLabel: online ? 'Online — Working Now' : 'Offline — Closed / Signed Out',
+    source,
+  };
+}
 
 type AdminTab = 'users' | 'roles' | 'permissions' | 'sessions' | 'adminLogins' | 'events' | 'recovery';
 
@@ -88,8 +151,9 @@ export const SuperAdminView: React.FC = () => {
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Live RTDB Presence Map keyed by UID
+  // Live RTDB Presence Map keyed by UID & periodic clock for 90s heartbeat expiry
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresenceSnapshot>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Mandatory SuperAdmin 2FA gate state
   const [otpCode, setOtpCode] = useState('');
@@ -158,8 +222,13 @@ export const SuperAdminView: React.FC = () => {
 
   useEffect(() => {
     if (!canRenderAdminConsole) return;
+    setNowMs(Date.now());
     const unsubPresence = subscribeAllUserPresence(map => setPresenceMap(map));
-    return () => unsubPresence();
+    const timer = setInterval(() => setNowMs(Date.now()), 10_000);
+    return () => {
+      unsubPresence();
+      clearInterval(timer);
+    };
   }, [canRenderAdminConsole]);
 
   const fetchServerAdminAudits = async () => {
@@ -227,6 +296,25 @@ export const SuperAdminView: React.FC = () => {
     });
   }, [mergedAdminAudits, auditSearch, auditEventFilter]);
 
+  const sessionsByUid = React.useMemo(() => {
+    const map: Record<string, UserSession[]> = {};
+    for (const s of sessions) {
+      if (!s.uid) continue;
+      if (!map[s.uid]) map[s.uid] = [];
+      map[s.uid].push(s);
+    }
+    return map;
+  }, [sessions]);
+
+  const effectivePresenceMap = React.useMemo(() => {
+    const map: Record<string, EffectiveUserPresence> = {};
+    for (const u of users) {
+      const uid = u.uid || u.id;
+      map[uid] = computeEffectiveUserPresence(u, presenceMap[uid], sessionsByUid[uid] || [], nowMs);
+    }
+    return map;
+  }, [users, presenceMap, sessionsByUid, nowMs]);
+
   const filteredUsers = React.useMemo(() => {
     const q = userSearch.trim().toLowerCase();
     return users.filter(u => {
@@ -234,7 +322,7 @@ export const SuperAdminView: React.FC = () => {
       const isPending = !u.active && !u.suspended;
       const isSuspended = Boolean(u.suspended);
       const isActive = Boolean(u.active && !u.suspended);
-      const isOnline = Boolean(presenceMap[uid]?.online);
+      const isOnline = Boolean(effectivePresenceMap[uid]?.online);
 
       if (userStatusFilter === 'ACTIVE' && !isActive) return false;
       if (userStatusFilter === 'PENDING' && !isPending) return false;
@@ -252,7 +340,7 @@ export const SuperAdminView: React.FC = () => {
         String(u.customRoleName || u.role).toLowerCase().includes(q)
       );
     });
-  }, [users, userSearch, userStatusFilter, userRoleFilter, userPresenceFilter, presenceMap]);
+  }, [users, userSearch, userStatusFilter, userRoleFilter, userPresenceFilter, effectivePresenceMap]);
 
   const editableUsers = users.filter(u => !isOwnerEmail(u.email) && u.role !== 'Owner');
 
@@ -829,9 +917,13 @@ export const SuperAdminView: React.FC = () => {
   const activeUsersCount = users.filter(u => u.active && !u.suspended).length;
   const suspendedUsersCount = users.filter(u => u.suspended).length;
   const pendingApprovalCount = users.filter(u => !u.active && !u.suspended).length;
-  const onlineNowCount = users.filter(u => presenceMap[u.uid || u.id]?.online).length;
+  const onlineNowCount = users.filter(u => effectivePresenceMap[u.uid || u.id]?.online).length;
   const offlineCount = Math.max(0, users.length - onlineNowCount);
-  const activeSessionsCount = sessions.filter(s => !s.revoked).length;
+  const activeSessionsCount = sessions.filter(s => {
+    if (s.revoked) return false;
+    const ts = Date.parse(s.lastActiveAt || s.createdAt || '');
+    return Number.isFinite(ts) && nowMs - ts < PRESENCE_STALE_MS;
+  }).length;
   const failedOrWarningAlerts =
     events.filter(e => e.severity === 'WARNING' || e.severity === 'CRITICAL').length +
     mergedAdminAudits.filter(a => a.status === 'Failed' || a.status === 'Blocked').length;
@@ -847,7 +939,7 @@ export const SuperAdminView: React.FC = () => {
             <h2 className="text-xl font-bold text-slate-900">Owner Super Admin &amp; Security Governance</h2>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Canonical Owner: <strong>{OWNER_EMAIL}</strong> • Live RTDB presence, RBAC roles, session revocation &amp; disaster recovery
+            Canonical Owner: <strong>{OWNER_EMAIL}</strong> • Live Online/Offline Presence, RBAC roles, session revocation &amp; disaster recovery
           </p>
         </div>
 
@@ -862,11 +954,9 @@ export const SuperAdminView: React.FC = () => {
               <span>Lock Admin 2FA</span>
             </button>
           )}
-          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold ${
-            rtdbDiagnostics.rtdbInitialized ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'
-          }`}>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold bg-emerald-50 border-emerald-200 text-emerald-800">
             <Wifi className="h-3.5 w-3.5" />
-            RTDB Presence: {rtdbDiagnostics.rtdbInitialized ? 'Active' : 'Configure URL'}
+            Live Presence: {rtdbDiagnostics.rtdbInitialized ? 'Firestore + RTDB Active' : 'Firestore Heartbeat Active'}
           </span>
           <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold ${
             health?.firebaseAdminReady ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'
@@ -1054,14 +1144,10 @@ export const SuperAdminView: React.FC = () => {
                   const uid = u.uid || u.id;
                   const isTargetOwner = isOwnerEmail(u.email) || u.role === 'Owner';
                   const isPending = !u.active && !u.suspended;
-                  const presence = presenceMap[uid];
-                  const isOnline = Boolean(presence?.online);
-                  const lastSeenDisplay = presence?.lastOnlineAt
-                    ? presence.lastOnlineAt.slice(0, 16).replace('T', ' ')
-                    : u.lastSeen
-                    ? u.lastSeen.slice(0, 16).replace('T', ' ')
-                    : u.lastLogin
-                    ? u.lastLogin.slice(0, 16).replace('T', ' ')
+                  const effectivePresence = effectivePresenceMap[uid] || computeEffectiveUserPresence(u, presenceMap[uid], sessionsByUid[uid] || [], nowMs);
+                  const isOnline = effectivePresence.online;
+                  const lastSeenDisplay = effectivePresence.lastSeenAt
+                    ? effectivePresence.lastSeenAt.slice(0, 16).replace('T', ' ')
                     : 'Never';
 
                   return (
@@ -1079,14 +1165,16 @@ export const SuperAdminView: React.FC = () => {
                               : 'bg-slate-100 border-slate-200 text-slate-600'
                           }`}
                         >
-                          <span className={`h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                          <span className={`h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
                           <span>
                             {isOnline
-                              ? `Online (${presence.activeConnections})`
-                              : 'Offline'}
+                              ? `Online — Working Now (${effectivePresence.activeConnections})`
+                              : 'Offline — Closed / Signed Out'}
                           </span>
                         </span>
-                        <p className="text-[10px] text-slate-400 font-mono mt-0.5">Seen: {lastSeenDisplay}</p>
+                        <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          Seen: {lastSeenDisplay}{isOnline ? ` • ${effectivePresence.source}` : ''}
+                        </p>
                       </td>
                       <td className="p-3">
                         {isTargetOwner ? (
@@ -1431,7 +1519,10 @@ export const SuperAdminView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {sessions.map(s => (
+                {sessions.map(s => {
+                  const lastBeatMs = Date.parse(s.lastActiveAt || s.createdAt || '');
+                  const isSessionFresh = !s.revoked && Number.isFinite(lastBeatMs) && nowMs - lastBeatMs < PRESENCE_STALE_MS;
+                  return (
                   <tr key={s.id} className="hover:bg-slate-50/70">
                     <td className="p-3">
                       <p className="font-bold text-slate-900">{s.userName}</p>
@@ -1439,12 +1530,17 @@ export const SuperAdminView: React.FC = () => {
                     </td>
                     <td className="p-3 font-semibold text-slate-700">{s.role}</td>
                     <td className="p-3 text-[11px] text-slate-500 max-w-xs truncate">{s.deviceInfo || 'Browser'}</td>
-                    <td className="p-3 font-mono text-[11px] text-slate-500">{s.createdAt?.slice(0, 16).replace('T', ' ')}</td>
+                    <td className="p-3 font-mono text-[11px] text-slate-500">
+                      <div>Start: {s.createdAt?.slice(0, 16).replace('T', ' ')}</div>
+                      <div className="text-[10px] text-slate-400">Active: {(s.lastActiveAt || s.createdAt)?.slice(0, 16).replace('T', ' ')}</div>
+                    </td>
                     <td className="p-3">
                       {s.revoked ? (
-                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">Revoked</span>
+                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">Closed / Signed Out</span>
+                      ) : isSessionFresh ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">Online — Working Now</span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">Active</span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">Offline (Idle / Closed)</span>
                       )}
                     </td>
                     <td className="p-3 text-right">
@@ -1463,7 +1559,8 @@ export const SuperAdminView: React.FC = () => {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {sessions.length === 0 && (
                   <tr>
                     <td colSpan={6} className="p-8 text-center text-slate-400">No session records found.</td>

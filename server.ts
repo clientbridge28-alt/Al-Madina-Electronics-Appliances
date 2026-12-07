@@ -1334,6 +1334,43 @@ async function startServer() {
     res.status(201).json({ recorded: true, timestamp, ipAddress });
   });
 
+  app.post('/api/presence/offline', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseUser!.uid;
+    const sessionId = String(req.body?.sessionId || '').trim().slice(0, 128);
+    const timestamp = new Date().toISOString();
+    const ipAddress = extractClientIp(req);
+
+    if (adminDb) {
+      await Promise.allSettled([
+        adminDb.collection('users').doc(uid).set(
+          { presenceStatus: 'offline', lastSeen: timestamp, updatedAt: timestamp },
+          { merge: true }
+        ),
+        ...(sessionId
+          ? [
+              adminDb.collection('sessions').doc(sessionId).set(
+                { revoked: true, lastActiveAt: timestamp },
+                { merge: true }
+              ),
+            ]
+          : []),
+      ]);
+    }
+
+    await recordServerSecurityEvent({
+      type: 'USER_OFFLINE',
+      severity: 'INFO',
+      actorUid: uid,
+      actorEmail: req.firebaseUser!.email || '',
+      title: `User Went Offline: ${req.firebaseUser?.email || uid}`,
+      details: `Browser tab closed or user signed out (Session: ${sessionId || 'active'}, IP: ${ipAddress}).`,
+      notifiedOwner: false,
+      emailStatus: 'N/A',
+    });
+
+    res.json({ ok: true, timestamp });
+  });
+
   app.post('/api/audit/password-reset', async (req: Request, res: Response) => {
     const ipAddress = extractClientIp(req);
     const now = Date.now();

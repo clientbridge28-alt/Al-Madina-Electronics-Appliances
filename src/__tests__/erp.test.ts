@@ -127,6 +127,7 @@ import {
   withTimeout,
 } from '../context/AuthContext';
 import { computePresenceFromRaw } from '../services/presence';
+import { computeEffectiveUserPresence, PRESENCE_STALE_MS } from '../components/admin/SuperAdminView';
 import { buildFullOwnerPermissions, ERP_MODULE_DEFINITIONS, getDefaultPermissionsForRole, isOwnerEmail, requiresMandatorySuperAdmin2FA } from '../types/rbac';
 import type { ChequeRecord, Customer, InstallmentAccount, Product, Supplier } from '../types/erp';
 
@@ -2116,9 +2117,15 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
       },
       null
     );
-    expect(formerSecondaryOwner.allowed).toBe(false);
+    expect(formerSecondaryOwner.allowed).toBe(true);
+    if (formerSecondaryOwner.allowed) {
+      expect(formerSecondaryOwner.profile.role).toBe('SalesStaff');
+      expect(formerSecondaryOwner.needsOwnerBootstrap).toBe(false);
+      expect(formerSecondaryOwner.needsStaffBootstrap).toBe(true);
+      expect(formerSecondaryOwner.profile.permissions?.admin).toBeUndefined();
+    }
 
-    const unprovisionedStaff = resolveAuthenticatedProfile(
+    const anyGoogleUser = resolveAuthenticatedProfile(
       {
         uid: 'staff-uid-2',
         email: 'cashier@almadina.pk',
@@ -2128,7 +2135,12 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
       },
       null
     );
-    expect(unprovisionedStaff.allowed).toBe(false);
+    expect(anyGoogleUser.allowed).toBe(true);
+    if (anyGoogleUser.allowed) {
+      expect(anyGoogleUser.profile.role).toBe('SalesStaff');
+      expect(anyGoogleUser.needsOwnerBootstrap).toBe(false);
+      expect(anyGoogleUser.needsStaffBootstrap).toBe(true);
+    }
   });
 
   it('22. Enforces wrelectronicsofficial@gmail.com as the sole canonical Admin/Owner with complete 21-module access', () => {
@@ -2757,7 +2769,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     ).toBe(true);
   });
 
-  it('33. Rejects unverified, pending-approval, suspended, and unprovisioned accounts in resolveAuthenticatedProfile', () => {
+  it('33. Rejects unverified, pending-approval, and suspended accounts while allowing approved staff in resolveAuthenticatedProfile', () => {
     const unverified = resolveAuthenticatedProfile(
       {
         uid: 'u-unverified',
@@ -2911,7 +2923,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(salesPerms.accounting).toBeUndefined();
   });
 
-  it('36. Enforces direct Owner login entry and routes non-admin login OTP strictly to canonical Admin email', () => {
+  it('36. Allows immediate fast Google login entry by default while keeping optional per-user MFA and SuperAdmin 2FA', () => {
     // Canonical Admin enters directly without a pre-dashboard OTP loop (SuperAdminView still gates via mandatory 2FA)
     expect(
       resolveLoginMfaPolicy({
@@ -2922,7 +2934,7 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
       })
     ).toBe(false);
 
-    // Any other user logging in requires Admin-delivered OTP when backend is reachable (even if smtpConfigured is false, so backend denies fail-closed)
+    // Any Google user without explicit per-user MFA enters immediately (< 5 seconds)
     expect(
       resolveLoginMfaPolicy({
         isCanonicalOwner: false,
@@ -2930,25 +2942,19 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
         smtpConfigured: true,
         profileMfaEnabled: false,
       })
-    ).toBe(true);
+    ).toBe(false);
+
+    // If Admin explicitly enabled per-user MFA on a staff profile and backend is reachable, challenge runs
     expect(
       resolveLoginMfaPolicy({
         isCanonicalOwner: false,
         backendReachable: true,
-        smtpConfigured: false,
-        profileMfaEnabled: false,
+        smtpConfigured: true,
+        profileMfaEnabled: true,
       })
     ).toBe(true);
 
-    // Offline static fallback with no profile MFA does not falsely block; enabled profile MFA enforces challenge
-    expect(
-      resolveLoginMfaPolicy({
-        isCanonicalOwner: false,
-        backendReachable: false,
-        smtpConfigured: false,
-        profileMfaEnabled: false,
-      })
-    ).toBe(false);
+    // Offline static fallback never traps users in a blocking OTP loop
     expect(
       resolveLoginMfaPolicy({
         isCanonicalOwner: false,
@@ -2956,12 +2962,90 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
         smtpConfigured: false,
         profileMfaEnabled: true,
       })
-    ).toBe(true);
+    ).toBe(false);
 
-    // Verify server /api/mfa/request sets deliveryTarget to CANONICAL_OWNER_EMAIL and never hardcodes secrets
+    // Verify Google-only LoginModal UI removes email/password/signup forms and server offline endpoint exists
+    const loginModalSrc = readFileSync(resolve(process.cwd(), 'src/components/auth/LoginModal.tsx'), 'utf8');
+    expect(loginModalSrc).toContain('Continue with Google');
+    expect(loginModalSrc).not.toContain('Create Account');
+    expect(loginModalSrc).not.toContain('Forgot Password');
+
     const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
-    expect(serverSrc).toContain('const deliveryTarget = CANONICAL_OWNER_EMAIL;');
-    expect(serverSrc).toContain("app.post('/api/auth/admin-verify'");
-    expect(serverSrc).toContain("app.post('/api/auth/admin-setup'");
+    expect(serverSrc).toContain("app.post('/api/presence/offline'");
+  });
+
+  it('37. Combines RTDB, active Firestore sessions, and heartbeat timestamps in computeEffectiveUserPresence', () => {
+    const baseTime = Date.parse('2026-12-06T12:00:00.000Z');
+    const freshTs = new Date(baseTime - 20_000).toISOString();
+    const staleTs = new Date(baseTime - PRESENCE_STALE_MS - 5_000).toISOString();
+
+    // Online via fresh Firestore heartbeat / session even if RTDB is disabled
+    const onlineViaSession = computeEffectiveUserPresence(
+      { lastSeen: freshTs, lastLogin: freshTs, presenceStatus: 'online' },
+      null,
+      [
+        {
+          id: 'SESS-1',
+          orgId: 'al-madina-main',
+          uid: 'u1',
+          email: 'staff@gmail.com',
+          userName: 'Staff User',
+          role: 'SalesStaff',
+          revoked: false,
+          createdAt: freshTs,
+          lastActiveAt: freshTs,
+        },
+      ],
+      baseTime
+    );
+    expect(onlineViaSession.online).toBe(true);
+    expect(onlineViaSession.activeConnections).toBe(1);
+    expect(onlineViaSession.statusLabel).toBe('Online — Working Now');
+
+    // Offline when session is closed/revoked and user doc marked offline
+    const offlineSignedOut = computeEffectiveUserPresence(
+      { lastSeen: freshTs, lastLogin: freshTs, presenceStatus: 'offline' },
+      null,
+      [
+        {
+          id: 'SESS-1',
+          orgId: 'al-madina-main',
+          uid: 'u1',
+          email: 'staff@gmail.com',
+          userName: 'Staff User',
+          role: 'SalesStaff',
+          revoked: true,
+          createdAt: freshTs,
+          lastActiveAt: freshTs,
+        },
+      ],
+      baseTime
+    );
+    expect(offlineSignedOut.online).toBe(false);
+    expect(offlineSignedOut.statusLabel).toBe('Offline — Closed / Signed Out');
+
+    // Automatically transitions to Offline if browser crashed and heartbeat exceeded 90s stale threshold
+    const offlineStale = computeEffectiveUserPresence(
+      { lastSeen: staleTs, lastLogin: staleTs, presenceStatus: 'online' },
+      null,
+      [
+        {
+          id: 'SESS-2',
+          orgId: 'al-madina-main',
+          uid: 'u1',
+          email: 'staff@gmail.com',
+          userName: 'Staff User',
+          role: 'SalesStaff',
+          revoked: false,
+          createdAt: staleTs,
+          lastActiveAt: staleTs,
+        },
+      ],
+      baseTime
+    );
+    expect(offlineStale.online).toBe(false);
+    expect(offlineStale.activeConnections).toBe(0);
+    expect(offlineStale.lastSeenAt).toBe(staleTs);
   });
 });
+

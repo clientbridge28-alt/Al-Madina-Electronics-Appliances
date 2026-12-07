@@ -22,6 +22,7 @@ import {
   auth,
   authorizedApiFetch,
   db,
+  getApiBaseUrl,
   getFirebaseMissingFields,
   isFirebaseConfigured,
   testConnection,
@@ -55,6 +56,7 @@ import {
 import {
   attachPermittedCloudListeners,
   persistAdminLoginAudit,
+  persistSecurityEvent,
   persistUserSession,
   stripUndefined,
 } from '../services/firestoreSync';
@@ -294,7 +296,7 @@ export function mapFirebaseAuthError(
 }
 
 export function buildCanonicalOwnerProfile(
-  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'>
+  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'> & { photoURL?: string | null }
 ): User {
   const email = (fbUser.email || OWNER_EMAIL).trim().toLowerCase();
   const now = new Date().toISOString();
@@ -306,6 +308,7 @@ export function buildCanonicalOwnerProfile(
     email,
     role: 'Owner',
     phone: fbUser.phoneNumber || '',
+    avatar: fbUser.photoURL ? String(fbUser.photoURL).slice(0, 500) : '',
     active: true,
     suspended: false,
     emailVerified: Boolean(fbUser.emailVerified),
@@ -313,24 +316,57 @@ export function buildCanonicalOwnerProfile(
     sessionVersion: 1,
     permissions: buildFullOwnerPermissions(),
     lastLogin: now,
+    lastSeen: now,
+    presenceStatus: 'online',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function buildDefaultGoogleStaffProfile(
+  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'> & { photoURL?: string | null }
+): User {
+  const email = (fbUser.email || '').trim().toLowerCase();
+  const fallbackName = email ? email.split('@')[0] : 'Google User';
+  const now = new Date().toISOString();
+  return {
+    id: fbUser.uid,
+    uid: fbUser.uid,
+    orgId: ORG_ID,
+    name: (fbUser.displayName || fallbackName).trim().slice(0, 120) || 'Google User',
+    email,
+    role: 'SalesStaff',
+    phone: (fbUser.phoneNumber || '').slice(0, 40),
+    avatar: fbUser.photoURL ? String(fbUser.photoURL).slice(0, 500) : '',
+    active: true,
+    suspended: false,
+    emailVerified: Boolean(fbUser.emailVerified),
+    mfaEnabled: false,
+    pendingApproval: false,
+    sessionVersion: 1,
+    permissions: getDefaultPermissionsForRole('SalesStaff'),
+    lastLogin: now,
+    lastSeen: now,
+    presenceStatus: 'online',
     createdAt: now,
     updatedAt: now,
   };
 }
 
 export type ProfileResolutionResult =
-  | { allowed: true; profile: User; needsOwnerBootstrap: boolean }
+  | { allowed: true; profile: User; needsOwnerBootstrap: boolean; needsStaffBootstrap?: boolean }
   | { allowed: false; reason: string; securityEventType: string };
 
 /**
- * Fail-closed RBAC resolution:
- * - Requires emailVerified === true.
- * - Only canonical OWNER_EMAIL (wrelectronicsofficial@gmail.com) may bootstrap a new Owner doc automatically.
- * - Any non-owner without a provisioned Firestore `users/{uid}` profile is rejected.
- * - Pending self-registered (`active: false`), inactive, or suspended accounts are rejected.
+ * RBAC resolution for Google-authenticated users:
+ * - Requires emailVerified === true (satisfied by Google OAuth).
+ * - Canonical OWNER_EMAIL (wrelectronicsofficial@gmail.com) bootstraps full Owner access.
+ * - Any other Google account without an existing doc auto-provisions an active SalesStaff profile
+ *   so any Google user can log in within seconds while Owner still controls roles, suspension & sessions.
+ * - Explicitly suspended or deactivated existing accounts remain blocked.
  */
 export function resolveAuthenticatedProfile(
-  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'>,
+  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'> & { photoURL?: string | null },
   existingDoc: User | null
 ): ProfileResolutionResult {
   if (!fbUser.emailVerified) {
@@ -378,6 +414,7 @@ export function resolveAuthenticatedProfile(
         permissions: effectivePermissions,
       },
       needsOwnerBootstrap: isCanonicalOwner,
+      needsStaffBootstrap: false,
     };
   }
 
@@ -386,22 +423,23 @@ export function resolveAuthenticatedProfile(
       allowed: true,
       profile: buildCanonicalOwnerProfile(fbUser),
       needsOwnerBootstrap: true,
+      needsStaffBootstrap: false,
     };
   }
 
   return {
-    allowed: false,
-    reason: `Access Denied: "${fbUser.email || fbUser.uid}" is not provisioned in the Al-Madina ERP staff directory. Contact the Showroom Owner.`,
-    securityEventType: 'UNPROVISIONED_USER_LOGIN',
+    allowed: true,
+    profile: buildDefaultGoogleStaffProfile(fbUser),
+    needsOwnerBootstrap: false,
+    needsStaffBootstrap: true,
   };
 }
 
 /**
- * Login MFA Policy:
- * - Canonical Admin (wrelectronicsofficial@gmail.com) enters directly once password/Google succeeds
- *   (SuperAdminView continues to enforce mandatory 2FA independently).
- * - Any non-admin / other user logging in MUST verify the 6-digit login approval code sent to Admin (wrelectronicsofficial@gmail.com)
- *   whenever the backend server is reachable or profile MFA is enabled.
+ * Fast Google-Only Login Policy:
+ * - Users enter the ERP immediately after Google OAuth (within 5 seconds) without an email/OTP loop.
+ * - SuperAdminView continues to enforce mandatory 2FA independently for the Owner.
+ * - Optional per-user login MFA only runs if an admin explicitly toggled `profileMfaEnabled: true`.
  */
 export function resolveLoginMfaPolicy(params: {
   isCanonicalOwner: boolean;
@@ -412,7 +450,7 @@ export function resolveLoginMfaPolicy(params: {
   if (params.isCanonicalOwner) {
     return false;
   }
-  return Boolean(params.backendReachable || params.profileMfaEnabled);
+  return Boolean(params.profileMfaEnabled && params.backendReachable);
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -439,6 +477,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const userDocUnsubRef = useRef<(() => void) | null>(null);
   const sessionDocUnsubRef = useRef<(() => void) | null>(null);
   const presenceStopRef = useRef<(() => void) | null>(null);
+  const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const beforeUnloadCleanupRef = useRef<(() => void) | null>(null);
+  const latestIdTokenRef = useRef<string | null>(null);
   const pendingMfaRef = useRef<{ fbUser: FirebaseUser; profile: User } | null>(null);
   const activeSessionVersionRef = useRef<number>(1);
   const activeSessionIdRef = useRef<string | null>(null);
@@ -477,6 +518,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     sessionDocUnsubRef.current = null;
     presenceStopRef.current?.();
     presenceStopRef.current = null;
+    if (heartbeatTimerRef.current) {
+      clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = null;
+    }
+    beforeUnloadCleanupRef.current?.();
+    beforeUnloadCleanupRef.current = null;
   };
 
   const notifyOwnerSecurityEvent = async (payload: {
@@ -656,11 +703,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       role: isOwnerAccount ? 'Owner' : profile.role,
       permissions: effectivePermissions,
       lastLogin: now,
+      lastSeen: now,
+      presenceStatus: 'online',
     };
 
     activeSessionVersionRef.current = Number(hydratedUser.sessionVersion || 1);
     setStaffUser(hydratedUser);
     setCloudSessionUser(hydratedUser);
+    setStatus('authenticated');
+
+    // Cache ID token for keepalive presence ping on tab/browser close
+    void fbUser.getIdToken().then(tok => {
+      latestIdTokenRef.current = tok;
+    }).catch(() => {});
 
     // Start live Firebase RTDB presence tracking across tabs/devices
     presenceStopRef.current?.();
@@ -671,6 +726,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     if (db) {
+      const firestoreDb = db;
       const sessionId = createSessionId(fbUser.uid);
       activeSessionIdRef.current = sessionId;
       const sessionDoc: UserSession = {
@@ -687,9 +743,95 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       persistUserSession(sessionDoc).catch(() => {});
 
+      // Update user doc's online presence immediately
+      void setDoc(
+        doc(firestoreDb, 'users', fbUser.uid),
+        {
+          lastLogin: now,
+          lastSeen: now,
+          presenceStatus: 'online',
+          updatedAt: now,
+        },
+        { merge: true }
+      ).catch(() => {});
+
+      // Heartbeat every 30s so Admin clearly sees who is currently working vs closed browser
+      const sendHeartbeat = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const ts = new Date().toISOString();
+        void setDoc(
+          doc(firestoreDb, 'sessions', sessionId),
+          { lastActiveAt: ts },
+          { merge: true }
+        ).catch(() => {});
+        void setDoc(
+          doc(firestoreDb, 'users', fbUser.uid),
+          { lastSeen: ts, presenceStatus: 'online', updatedAt: ts },
+          { merge: true }
+        ).catch(() => {});
+        void fbUser.getIdToken().then(tok => {
+          latestIdTokenRef.current = tok;
+        }).catch(() => {});
+      };
+
+      if (heartbeatTimerRef.current) clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = setInterval(sendHeartbeat, 30_000);
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          sendHeartbeat();
+        }
+      };
+
+      const handlePageClose = () => {
+        const ts = new Date().toISOString();
+        const cachedToken = latestIdTokenRef.current;
+        const baseUrl = getApiBaseUrl();
+        const isStaticGh =
+          !baseUrl && typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+
+        if (cachedToken && !isStaticGh) {
+          try {
+            void fetch(`${baseUrl}/api/presence/offline`, {
+              method: 'POST',
+              keepalive: true,
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${cachedToken}`,
+              },
+              body: JSON.stringify({ sessionId }),
+            }).catch(() => {});
+          } catch {
+            // Non-blocking on unload
+          }
+        }
+        void setDoc(
+          doc(firestoreDb, 'sessions', sessionId),
+          { revoked: true, lastActiveAt: ts },
+          { merge: true }
+        ).catch(() => {});
+        void setDoc(
+          doc(firestoreDb, 'users', fbUser.uid),
+          { presenceStatus: 'offline', lastSeen: ts, updatedAt: ts },
+          { merge: true }
+        ).catch(() => {});
+      };
+
+      beforeUnloadCleanupRef.current?.();
+      if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('pagehide', handlePageClose);
+        window.addEventListener('beforeunload', handlePageClose);
+        beforeUnloadCleanupRef.current = () => {
+          document.removeEventListener('visibilitychange', handleVisibilityChange);
+          window.removeEventListener('pagehide', handlePageClose);
+          window.removeEventListener('beforeunload', handlePageClose);
+        };
+      }
+
       sessionDocUnsubRef.current?.();
       sessionDocUnsubRef.current = onSnapshot(
-        doc(db, 'sessions', sessionId),
+        doc(firestoreDb, 'sessions', sessionId),
         snap => {
           if (snap.exists() && snap.data()?.revoked === true) {
             forceRevokedSignOut('Session Revoked: Your session was terminated by the Showroom Owner.');
@@ -700,7 +842,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       userDocUnsubRef.current?.();
       userDocUnsubRef.current = onSnapshot(
-        doc(db, 'users', fbUser.uid),
+        doc(firestoreDb, 'users', fbUser.uid),
         snap => {
           if (!snap.exists()) return;
           const updated = snap.data() as User;
@@ -755,7 +897,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     );
 
-    const interactiveMethod = pendingLoginMethodRef.current || 'Email/Password';
+    const interactiveMethod = pendingLoginMethodRef.current || 'Google';
     pendingLoginMethodRef.current = null;
     if (isOwnerAccount && auditedSessionUidRef.current !== fbUser.uid) {
       auditedSessionUidRef.current = fbUser.uid;
@@ -780,12 +922,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify({
           eventType: 'STAFF_LOGIN_SUCCESS',
           authMethod: interactiveMethod,
-          details: `Staff ${hydratedUser.email} (${hydratedUser.role}) signed in via ${interactiveMethod}.`,
+          details: `User ${hydratedUser.email} (${hydratedUser.role}) signed in via ${interactiveMethod}.`,
         }),
       }).catch(() => {});
+      void persistSecurityEvent({
+        id: `SEC-LOGIN-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        orgId: ORG_ID,
+        type: 'USER_GOOGLE_LOGIN',
+        severity: 'INFO',
+        actorUid: fbUser.uid,
+        actorEmail: hydratedUser.email,
+        title: `User Logged In: ${hydratedUser.name} (${hydratedUser.email})`,
+        details: `${hydratedUser.name} (${hydratedUser.email}) signed in via ${interactiveMethod} as ${hydratedUser.role} and is Online.`,
+        notifiedOwner: false,
+        emailStatus: 'N/A',
+        createdAt: now,
+      }).catch(() => {});
     }
-
-    setStatus('authenticated');
   };
 
   const triggerMfaChallenge = async () => {
@@ -835,81 +988,81 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const evaluateFirebaseUser = async (fbUser: FirebaseUser) => {
-    if (!fbUser.emailVerified) {
-      setFirebaseUser(fbUser);
-      setStatus('verification_required');
-      return;
-    }
-
     const normalizedEmail = (fbUser.email || '').trim().toLowerCase();
     const isCanonicalOwner = isOwnerEmail(normalizedEmail);
     let existingProfile: User | null = null;
+    let inviteDoc: StaffInvite | null = null;
+
     if (db) {
       try {
-        const snap = await withTimeout(
-          getDoc(doc(db, 'users', fbUser.uid)),
-          6000,
+        const [userResult, inviteResult] = await withTimeout(
+          Promise.allSettled([
+            getDoc(doc(db, 'users', fbUser.uid)),
+            !isCanonicalOwner && normalizedEmail
+              ? getDoc(doc(db, 'staffInvites', normalizedEmail))
+              : Promise.resolve(null),
+          ]),
+          2500,
           'Cloud Firestore profile lookup timed out.'
         );
-        if (snap.exists()) {
-          existingProfile = snap.data() as User;
+
+        if (userResult.status === 'fulfilled' && userResult.value?.exists()) {
+          existingProfile = userResult.value.data() as User;
         }
-        // Check Owner-issued staff invite if unprovisioned OR if self-registered pending user later received an invite
+        if (
+          inviteResult.status === 'fulfilled' &&
+          inviteResult.value &&
+          inviteResult.value.exists()
+        ) {
+          inviteDoc = inviteResult.value.data() as StaffInvite;
+        }
+
+        // Apply Owner-issued staff invite if unprovisioned or previously pending approval
         if (
           !isCanonicalOwner &&
           normalizedEmail &&
+          inviteDoc &&
+          inviteDoc.active !== false &&
+          inviteDoc.orgId === ORG_ID &&
           (!existingProfile || (existingProfile.pendingApproval && !existingProfile.active))
         ) {
-          const inviteSnap = await withTimeout(
-            getDoc(doc(db, 'staffInvites', normalizedEmail)),
-            6000,
-            'Cloud Firestore staff invite lookup timed out.'
+          const now = new Date().toISOString();
+          const newStaffDoc: User = stripUndefined({
+            id: fbUser.uid,
+            uid: fbUser.uid,
+            orgId: ORG_ID,
+            name: inviteDoc.name || existingProfile?.name || fbUser.displayName || normalizedEmail.split('@')[0],
+            email: normalizedEmail,
+            role: inviteDoc.role,
+            customRoleName: inviteDoc.customRoleName,
+            phone: inviteDoc.phone || existingProfile?.phone || fbUser.phoneNumber || '',
+            avatar: fbUser.photoURL ? String(fbUser.photoURL).slice(0, 500) : existingProfile?.avatar,
+            active: true,
+            suspended: false,
+            emailVerified: true,
+            mfaEnabled: Boolean(inviteDoc.mfaEnabled),
+            pendingApproval: false,
+            sessionVersion: existingProfile?.sessionVersion || 1,
+            permissions:
+              inviteDoc.permissions && Object.keys(inviteDoc.permissions).length > 0
+                ? inviteDoc.permissions
+                : getDefaultPermissionsForRole(inviteDoc.role),
+            lastLogin: now,
+            lastSeen: now,
+            presenceStatus: 'online',
+            createdAt: existingProfile?.createdAt || inviteDoc.createdAt || now,
+            updatedAt: now,
+          });
+          await withTimeout(
+            setDoc(doc(db, 'users', fbUser.uid), newStaffDoc, { merge: true }),
+            2500,
+            'Staff profile activation timed out.'
           );
-          if (inviteSnap.exists()) {
-            const invite = inviteSnap.data() as StaffInvite;
-            if (invite.active !== false && invite.orgId === ORG_ID) {
-              const now = new Date().toISOString();
-              const newStaffDoc: User = stripUndefined({
-                id: fbUser.uid,
-                uid: fbUser.uid,
-                orgId: ORG_ID,
-                name: invite.name || existingProfile?.name || fbUser.displayName || normalizedEmail.split('@')[0],
-                email: normalizedEmail,
-                role: invite.role,
-                customRoleName: invite.customRoleName,
-                phone: invite.phone || existingProfile?.phone || fbUser.phoneNumber || '',
-                active: true,
-                suspended: false,
-                emailVerified: true,
-                mfaEnabled: Boolean(invite.mfaEnabled),
-                pendingApproval: false,
-                sessionVersion: existingProfile?.sessionVersion || 1,
-                permissions:
-                  invite.permissions && Object.keys(invite.permissions).length > 0
-                    ? invite.permissions
-                    : getDefaultPermissionsForRole(invite.role),
-                lastLogin: now,
-                createdAt: existingProfile?.createdAt || invite.createdAt || now,
-                updatedAt: now,
-              });
-              await withTimeout(
-                setDoc(doc(db, 'users', fbUser.uid), newStaffDoc, { merge: true }),
-                6000,
-                'Staff profile activation timed out.'
-              );
-              await deleteDoc(doc(db, 'staffInvites', normalizedEmail)).catch(() => {});
-              existingProfile = newStaffDoc;
-            }
-          }
+          void deleteDoc(doc(db, 'staffInvites', normalizedEmail)).catch(() => {});
+          existingProfile = newStaffDoc;
         }
       } catch (err: any) {
-        if (!isCanonicalOwner) {
-          await forceRevokedSignOut(
-            `Access Verification Failed: Could not verify your staff permissions in Cloud Firestore (${err?.message || 'permission denied'}).`
-          );
-          return;
-        }
-        console.warn('Canonical owner profile lookup fallback active:', err?.message || err);
+        console.warn('Firestore profile lookup fallback active:', err?.message || err);
       }
     }
 
@@ -918,7 +1071,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isCanonicalOwner) {
         void recordAdminLoginAudit({
           eventType: 'ADMIN_LOGIN_BLOCKED',
-          authMethod: pendingLoginMethodRef.current || 'Email/Password',
+          authMethod: pendingLoginMethodRef.current || 'Google',
           status: 'Blocked',
           details: resolution.reason,
         });
@@ -935,34 +1088,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (resolution.needsOwnerBootstrap) {
       void ensureOwnerBootstrapDocs(fbUser, resolution.profile);
-    }
-
-    let backendReachable = false;
-    let smtpReadyOnBackend = false;
-    try {
-      const healthRes = await withTimeout(
-        authorizedApiFetch('/api/health'),
+    } else if (resolution.needsStaffBootstrap && db) {
+      const firestoreDb = db;
+      const cleanProfile = stripUndefined(resolution.profile);
+      await withTimeout(
+        Promise.allSettled([
+          setDoc(doc(firestoreDb, 'users', fbUser.uid), cleanProfile, { merge: true }),
+          setDoc(
+            doc(firestoreDb, 'users_public', fbUser.uid),
+            {
+              uid: fbUser.uid,
+              orgId: ORG_ID,
+              name: cleanProfile.name,
+              role: 'SalesStaff',
+              active: true,
+            },
+            { merge: true }
+          ),
+        ]),
         2500,
-        'Health check timed out'
-      );
-      if (healthRes.ok) {
-        const healthJson = await healthRes.json().catch(() => ({}));
-        backendReachable = healthJson?.status === 'ok';
-        smtpReadyOnBackend = Boolean(healthJson?.smtpConfigured);
-      }
-    } catch {
-      backendReachable = false;
-      smtpReadyOnBackend = false;
+        'Google profile initialization timed out.'
+      ).catch(err => {
+        console.warn('Google staff profile write warning:', err);
+      });
     }
 
+    // Check SMTP availability in background for SuperAdminView 2FA OTP without slowing login
     if (isCanonicalOwner) {
-      setOwnerOtpAutoEnforced(smtpReadyOnBackend);
+      void authorizedApiFetch('/api/health')
+        .then(r => (r.ok ? r.json() : null))
+        .then(json => {
+          if (json) setOwnerOtpAutoEnforced(Boolean(json?.smtpConfigured));
+        })
+        .catch(() => {});
     }
 
     const requireLoginMfa = resolveLoginMfaPolicy({
       isCanonicalOwner,
-      backendReachable,
-      smtpConfigured: smtpReadyOnBackend,
+      backendReachable: true,
+      smtpConfigured: false,
       profileMfaEnabled: Boolean(resolution.profile.mfaEnabled),
     });
 
@@ -1620,6 +1784,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const activeSid = activeSessionIdRef.current;
 
     if (activeFbUser && activeStaff) {
+      const ts = new Date().toISOString();
       if (isOwnerEmail(activeFbUser.email) || activeStaff.role === 'Owner') {
         await recordAdminLoginAudit({
           eventType: 'ADMIN_LOGOUT',
@@ -1630,6 +1795,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else {
         logAuditAction('Authentication', 'User Sign Out', `${activeStaff.email} signed out.`);
       }
+      void authorizedApiFetch('/api/presence/offline', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId: activeSid || '' }),
+      }).catch(() => {});
       void authorizedApiFetch('/api/audit/auth-event', {
         method: 'POST',
         body: JSON.stringify({
@@ -1638,12 +1807,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           details: `User ${activeStaff.email} signed out explicitly.`,
         }),
       }).catch(() => {});
-      if (db && activeSid) {
-        await setDoc(
-          doc(db, 'sessions', activeSid),
-          { revoked: true, lastActiveAt: new Date().toISOString() },
-          { merge: true }
-        ).catch(() => {});
+      if (db) {
+        const offlineWrites: Promise<any>[] = [
+          setDoc(
+            doc(db, 'users', activeFbUser.uid),
+            { presenceStatus: 'offline', lastSeen: ts, updatedAt: ts },
+            { merge: true }
+          ).catch(() => {}),
+        ];
+        if (activeSid) {
+          offlineWrites.push(
+            setDoc(
+              doc(db, 'sessions', activeSid),
+              { revoked: true, lastActiveAt: ts },
+              { merge: true }
+            ).catch(() => {})
+          );
+        }
+        await Promise.allSettled(offlineWrites);
       }
       await clearPresenceOnLogout().catch(() => {});
     }

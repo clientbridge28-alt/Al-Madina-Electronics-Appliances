@@ -306,6 +306,8 @@ export async function updateStaffMemberDoc(user: User): Promise<void> {
     sessionVersion: normalizedSessionVersion,
     permissions: user.permissions || {},
     lastLogin: user.lastLogin,
+    lastSeen: user.lastSeen,
+    presenceStatus: user.presenceStatus,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt || new Date().toISOString(),
   });

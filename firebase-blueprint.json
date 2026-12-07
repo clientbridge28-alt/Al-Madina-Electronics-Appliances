@@ -35,6 +35,8 @@
         "sessionVersion": { "type": "integer" },
         "permissions": { "type": "object", "description": "Map of module keys to allowed action arrays." },
         "lastLogin": { "type": "string", "maxLength": 64 },
+        "lastSeen": { "type": "string", "maxLength": 64 },
+        "presenceStatus": { "type": "string", "enum": ["online", "offline"] },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },

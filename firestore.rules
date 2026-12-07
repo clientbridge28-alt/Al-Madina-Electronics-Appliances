@@ -103,7 +103,7 @@ service cloud.firestore {
 
     function isValidUser(data) {
       return data.keys().hasAll(['id', 'uid', 'orgId', 'name', 'email', 'role', 'active', 'suspended', 'sessionVersion', 'permissions'])
-        && data.keys().hasOnly(['id', 'uid', 'orgId', 'name', 'email', 'role', 'customRoleName', 'phone', 'avatar', 'active', 'suspended', 'suspendedReason', 'emailVerified', 'mfaEnabled', 'pendingApproval', 'sessionVersion', 'permissions', 'lastLogin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'orgId', 'name', 'email', 'role', 'customRoleName', 'phone', 'avatar', 'active', 'suspended', 'suspendedReason', 'emailVerified', 'mfaEnabled', 'pendingApproval', 'sessionVersion', 'permissions', 'lastLogin', 'lastSeen', 'presenceStatus', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.uid)
         && isSameOrg(data)
@@ -122,6 +122,8 @@ service cloud.firestore {
         && (!('mfaEnabled' in data) || data.mfaEnabled is bool)
         && (!('pendingApproval' in data) || data.pendingApproval is bool)
         && (!('lastLogin' in data) || isStr(data.lastLogin, 64))
+        && (!('lastSeen' in data) || isStr(data.lastSeen, 64))
+        && (!('presenceStatus' in data) || data.presenceStatus in ['online', 'offline'])
         && (!('createdAt' in data) || isStr(data.createdAt, 64))
         && (!('updatedAt' in data) || isStr(data.updatedAt, 64));
     }
@@ -167,6 +169,29 @@ service cloud.firestore {
         && data.active == true
         && data.suspended == false
         && data.sessionVersion == 1;
+    }
+
+    function isDefaultGoogleStaffProfile(data) {
+      return isEmailVerified()
+        && data.orgId == 'al-madina-main'
+        && data.role == 'SalesStaff'
+        && data.active == true
+        && data.suspended == false
+        && data.sessionVersion == 1
+        && (!('mfaEnabled' in data) || data.mfaEnabled == false)
+        && request.auth.token.email is string
+        && data.email.lower() == request.auth.token.email.lower()
+        && data.permissions is map
+        && data.permissions.keys().hasAll(['dashboard', 'pos', 'salesReturns', 'inventory', 'installments', 'customers', 'visitors', 'tasks'])
+        && data.permissions.keys().hasOnly(['dashboard', 'pos', 'salesReturns', 'inventory', 'installments', 'customers', 'visitors', 'tasks'])
+        && data.permissions.dashboard == ['VIEW']
+        && data.permissions.pos == ['VIEW', 'CREATE', 'EXPORT']
+        && data.permissions.salesReturns == ['VIEW', 'CREATE']
+        && data.permissions.inventory == ['VIEW']
+        && data.permissions.installments == ['VIEW', 'CREATE', 'EDIT']
+        && data.permissions.customers == ['VIEW', 'CREATE', 'EDIT']
+        && data.permissions.visitors == ['VIEW', 'CREATE', 'EDIT']
+        && data.permissions.tasks == ['VIEW', 'EDIT'];
     }
 
     function isValidRole(data) {
@@ -772,7 +797,7 @@ service cloud.firestore {
         && (
           (isEmailVerified()
             && (incoming().role != 'Owner' || (incoming().email.lower() == request.auth.token.email.lower() && request.auth.uid == userId && isBootstrappedOwner()))
-            && (isOwner() || (isBootstrappedOwner() && request.auth.uid == userId && incoming().role == 'Owner') || (request.auth.uid == userId && hasMatchingStaffInvite(incoming())))) ||
+            && (isOwner() || (isBootstrappedOwner() && request.auth.uid == userId && incoming().role == 'Owner') || (request.auth.uid == userId && (hasMatchingStaffInvite(incoming()) || isDefaultGoogleStaffProfile(incoming()))))) ||
           (isSignedIn()
             && request.auth.uid == userId
             && incoming().orgId == 'al-madina-main'
@@ -801,7 +826,7 @@ service cloud.firestore {
             ? (!('mfaEnabled' in incoming()) || incoming().mfaEnabled == false)
             : ('mfaEnabled' in incoming() && incoming().mfaEnabled == existing().mfaEnabled))
           && incoming().sessionVersion == existing().sessionVersion
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'avatar', 'emailVerified', 'lastLogin', 'updatedAt'])) ||
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'avatar', 'emailVerified', 'lastLogin', 'lastSeen', 'presenceStatus', 'updatedAt'])) ||
         (request.auth.uid == userId
           && existing().active == false
           && existing().suspended == false
@@ -830,8 +855,8 @@ service cloud.firestore {
           && request.auth.uid == userId
           && incoming().uid == userId
           && incoming().orgId == 'al-madina-main'
-          && incoming().role == 'Custom'
-          && incoming().active == false)
+          && ((incoming().role == 'Custom' && incoming().active == false)
+            || (isEmailVerified() && incoming().role == 'SalesStaff' && incoming().active == true)))
       );
       allow update: if isValidId(userId) && isValidUserPublic(incoming()) && isOwner();
       allow delete: if isValidId(userId) && isOwner();
@@ -854,8 +879,8 @@ service cloud.firestore {
         isOwner() ||
         (existing().uid == request.auth.uid
           && incoming().uid == existing().uid
-          && incoming().revoked == existing().revoked
-          && incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt']))
+          && (incoming().revoked == existing().revoked || incoming().revoked == true)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt', 'revoked']))
       );
       allow delete: if isValidId(sessionId) && isOwner();
     }
