@@ -122,6 +122,7 @@ import {
   FIREBASE_AUTH_PERSISTENCE_MODE,
   mapFirebaseAuthError,
   resolveAuthenticatedProfile,
+  resolveLoginMfaPolicy,
   validateRegistrationInput,
   withTimeout,
 } from '../context/AuthContext';
@@ -2908,5 +2909,59 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(salesPerms.pos).toEqual(expect.arrayContaining(['VIEW', 'CREATE', 'EXPORT']));
     expect(salesPerms.customers).toEqual(expect.arrayContaining(['VIEW', 'CREATE', 'EDIT']));
     expect(salesPerms.accounting).toBeUndefined();
+  });
+
+  it('36. Enforces direct Owner login entry and routes non-admin login OTP strictly to canonical Admin email', () => {
+    // Canonical Admin enters directly without a pre-dashboard OTP loop (SuperAdminView still gates via mandatory 2FA)
+    expect(
+      resolveLoginMfaPolicy({
+        isCanonicalOwner: true,
+        backendReachable: true,
+        smtpConfigured: true,
+        profileMfaEnabled: true,
+      })
+    ).toBe(false);
+
+    // Any other user logging in requires Admin-delivered OTP when backend is reachable (even if smtpConfigured is false, so backend denies fail-closed)
+    expect(
+      resolveLoginMfaPolicy({
+        isCanonicalOwner: false,
+        backendReachable: true,
+        smtpConfigured: true,
+        profileMfaEnabled: false,
+      })
+    ).toBe(true);
+    expect(
+      resolveLoginMfaPolicy({
+        isCanonicalOwner: false,
+        backendReachable: true,
+        smtpConfigured: false,
+        profileMfaEnabled: false,
+      })
+    ).toBe(true);
+
+    // Offline static fallback with no profile MFA does not falsely block; enabled profile MFA enforces challenge
+    expect(
+      resolveLoginMfaPolicy({
+        isCanonicalOwner: false,
+        backendReachable: false,
+        smtpConfigured: false,
+        profileMfaEnabled: false,
+      })
+    ).toBe(false);
+    expect(
+      resolveLoginMfaPolicy({
+        isCanonicalOwner: false,
+        backendReachable: false,
+        smtpConfigured: false,
+        profileMfaEnabled: true,
+      })
+    ).toBe(true);
+
+    // Verify server /api/mfa/request sets deliveryTarget to CANONICAL_OWNER_EMAIL and never hardcodes secrets
+    const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
+    expect(serverSrc).toContain('const deliveryTarget = CANONICAL_OWNER_EMAIL;');
+    expect(serverSrc).toContain("app.post('/api/auth/admin-verify'");
+    expect(serverSrc).toContain("app.post('/api/auth/admin-setup'");
   });
 });

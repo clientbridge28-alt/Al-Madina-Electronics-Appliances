@@ -22,6 +22,7 @@ import {
   validateRegistrationInput,
 } from '../../context/AuthContext';
 import { isFirebaseConfigured, getFirebaseRuntimeDiagnostics } from '../../services/firebase';
+import { isOwnerEmail, OWNER_EMAIL } from '../../types/rbac';
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -42,6 +43,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     verificationCooldownSeconds,
     signInWithGoogle,
     signInWithEmail,
+    initializeAdminAccount,
     registerWithEmail,
     requestPasswordReset,
     resendVerificationEmail,
@@ -61,6 +63,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [otpCode, setOtpCode] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [showAdminRecovery, setShowAdminRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (!isOpen && !requireGate) return null;
@@ -78,10 +81,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const passwordStrength = evaluatePasswordStrength(password);
   const passwordsMatch = Boolean(confirmPassword && password === confirmPassword);
 
+  const isMfaOwner = isOwnerEmail(firebaseUser?.email);
+
   const switchTab = (tab: 'signin' | 'signup') => {
     setAuthTab(tab);
     setErrorMsg(null);
     setInfoMsg(null);
+    setShowAdminRecovery(false);
     setShowPassword(false);
     setShowConfirmPassword(false);
   };
@@ -89,6 +95,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
+    setShowAdminRecovery(false);
     setBusy(true);
     try {
       await signInWithGoogle();
@@ -105,6 +112,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    setShowAdminRecovery(false);
     setBusy(true);
     try {
       await signInWithEmail(email, password);
@@ -112,6 +120,43 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Wrong Password: Invalid email or password.';
       setErrorMsg(msg);
+      const canRecover = Boolean((err as { canOfferAdminRecovery?: boolean } | null)?.canOfferAdminRecovery);
+      if (canRecover) {
+        setShowAdminRecovery(true);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInitializeAdmin = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      const res = await initializeAdminAccount(email, password);
+      if (res.ok) {
+        setShowAdminRecovery(false);
+        setInfoMsg(res.message);
+      } else {
+        setErrorMsg(res.message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendAdminResetLink = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      const res = await requestPasswordReset(email.trim() || OWNER_EMAIL);
+      if (res.ok) {
+        setInfoMsg(res.message);
+      } else {
+        setErrorMsg(res.message);
+      }
     } finally {
       setBusy(false);
     }
@@ -203,7 +248,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const handleVerifyMfa = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    await verifyMfaOtp(otpCode);
+    const verified = await verifyMfaOtp(otpCode);
+    if (verified) {
+      setOtpCode('');
+      if (!requireGate) onClose();
+    }
   };
 
   return (
@@ -236,7 +285,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               {status === 'verification_required'
                 ? 'Verify your email address to continue'
                 : status === 'mfa_required'
-                ? 'Two-factor email verification required'
+                ? isMfaOwner
+                  ? 'Two-factor email verification required'
+                  : `Admin approval code sent to ${OWNER_EMAIL}`
                 : authTab === 'signup'
                 ? 'Create a staff account (Owner approval required)'
                 : 'Sign in to access your showroom dashboard'}
@@ -311,11 +362,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900">
                   <p className="font-bold flex items-center gap-1.5">
                     <KeyRound className="h-4 w-4 text-blue-700" />
-                    <span>One-Time Verification Code</span>
+                    <span>{isMfaOwner ? 'One-Time Verification Code' : 'Admin Approval OTP Required'}</span>
                   </p>
                   <p className="mt-1 text-[11px] text-blue-800">
                     Account: <strong>{firebaseUser?.email}</strong>
                   </p>
+                  {!isMfaOwner && (
+                    <p className="mt-1 text-[11px] text-blue-800">
+                      Login approval code is sent exclusively to Admin (<strong>{OWNER_EMAIL}</strong>). Enter the 6-digit code from the Admin.
+                    </p>
+                  )}
                 </div>
 
                 {(mfaState.error || displayError) && (
@@ -503,6 +559,33 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       <span>{busy ? 'Signing in...' : 'Sign In'}</span>
                       <ArrowRight className="h-4 w-4" />
                     </button>
+
+                    {showAdminRecovery && isOwnerEmail(email) && (
+                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                        <p className="font-bold text-slate-900">Admin Account Setup &amp; Password Recovery</p>
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
+                          If <strong>{OWNER_EMAIL}</strong> is new on this project or previously used a different password in Firebase:
+                        </p>
+                        <div className="grid grid-cols-1 gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={busy || !firebaseReady || password.length < 6}
+                            onClick={handleInitializeAdmin}
+                            className="w-full rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2 px-3 text-[11px] transition disabled:opacity-50"
+                          >
+                            Initialize Admin Account with Entered Password
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || !firebaseReady}
+                            onClick={handleSendAdminResetLink}
+                            className="w-full rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold py-2 px-3 text-[11px] transition disabled:opacity-50"
+                          >
+                            Send Password Reset Link to {OWNER_EMAIL}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </form>
                 ) : (
                   <form onSubmit={handleRegisterSubmit} noValidate className="space-y-3">

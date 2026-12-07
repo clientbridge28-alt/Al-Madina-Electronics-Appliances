@@ -148,6 +148,10 @@ interface AuthContextValue {
   connectionStatus: { online: boolean; message: string };
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
+  initializeAdminAccount: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; alreadyExists?: boolean; serverRejected?: boolean; message: string }>;
   registerWithEmail: (params: {
     fullName: string;
     email: string;
@@ -390,6 +394,25 @@ export function resolveAuthenticatedProfile(
     reason: `Access Denied: "${fbUser.email || fbUser.uid}" is not provisioned in the Al-Madina ERP staff directory. Contact the Showroom Owner.`,
     securityEventType: 'UNPROVISIONED_USER_LOGIN',
   };
+}
+
+/**
+ * Login MFA Policy:
+ * - Canonical Admin (wrelectronicsofficial@gmail.com) enters directly once password/Google succeeds
+ *   (SuperAdminView continues to enforce mandatory 2FA independently).
+ * - Any non-admin / other user logging in MUST verify the 6-digit login approval code sent to Admin (wrelectronicsofficial@gmail.com)
+ *   whenever the backend server is reachable or profile MFA is enabled.
+ */
+export function resolveLoginMfaPolicy(params: {
+  isCanonicalOwner: boolean;
+  backendReachable: boolean;
+  smtpConfigured: boolean;
+  profileMfaEnabled: boolean;
+}): boolean {
+  if (params.isCanonicalOwner) {
+    return false;
+  }
+  return Boolean(params.backendReachable || params.profileMfaEnabled);
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -787,12 +810,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }));
         return;
       }
+      const targetEmail = String(data.deliveryTarget || OWNER_EMAIL);
+      const infoMessage = data.sentToAdmin
+        ? `A 6-digit login approval code has been sent to Admin (${targetEmail}). Enter the code from the Admin to access the ERP (valid 5 minutes).`
+        : `A 6-digit verification code has been sent to ${targetEmail} (valid 5 minutes).`;
       setMfaState({
         sending: false,
         sent: true,
         verifying: false,
         error: null,
-        info: 'A 6-digit verification code has been sent to your registered email (valid 5 minutes).',
+        info: infoMessage,
         cooldownSeconds: Number(data.resendCooldownSeconds || 60),
       });
     } catch (err: any) {
@@ -910,28 +937,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void ensureOwnerBootstrapDocs(fbUser, resolution.profile);
     }
 
-    // For canonical Owner: enforce login Email OTP whenever explicitly enabled on profile OR whenever live SMTP server is active.
-    let requireLoginMfa = Boolean(resolution.profile.mfaEnabled);
-    if (isCanonicalOwner) {
-      let smtpReadyOnBackend = false;
-      try {
-        const healthRes = await withTimeout(
-          authorizedApiFetch('/api/health'),
-          2500,
-          'Health check timed out'
-        );
-        if (healthRes.ok) {
-          const healthJson = await healthRes.json().catch(() => ({}));
-          smtpReadyOnBackend = Boolean(healthJson?.smtpConfigured);
-        }
-      } catch {
-        smtpReadyOnBackend = false;
+    let backendReachable = false;
+    let smtpReadyOnBackend = false;
+    try {
+      const healthRes = await withTimeout(
+        authorizedApiFetch('/api/health'),
+        2500,
+        'Health check timed out'
+      );
+      if (healthRes.ok) {
+        const healthJson = await healthRes.json().catch(() => ({}));
+        backendReachable = healthJson?.status === 'ok';
+        smtpReadyOnBackend = Boolean(healthJson?.smtpConfigured);
       }
-      setOwnerOtpAutoEnforced(smtpReadyOnBackend || requireLoginMfa);
-      if (smtpReadyOnBackend) {
-        requireLoginMfa = true;
-      }
+    } catch {
+      backendReachable = false;
+      smtpReadyOnBackend = false;
     }
+
+    if (isCanonicalOwner) {
+      setOwnerOtpAutoEnforced(smtpReadyOnBackend);
+    }
+
+    const requireLoginMfa = resolveLoginMfaPolicy({
+      isCanonicalOwner,
+      backendReachable,
+      smtpConfigured: smtpReadyOnBackend,
+      profileMfaEnabled: Boolean(resolution.profile.mfaEnabled),
+    });
 
     if (requireLoginMfa && mfaVerifiedForUidRef.current !== fbUser.uid) {
       pendingMfaRef.current = { fbUser, profile: resolution.profile };
@@ -1097,15 +1130,149 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     setAuthError(null);
+    const isAdminAttempt = isOwnerEmail(cleanEmail);
+    let serverRequiresClaim = false;
+
+    if (isAdminAttempt) {
+      try {
+        const verifyRes = await withTimeout(
+          authorizedApiFetch('/api/auth/admin-verify', {
+            method: 'POST',
+            body: JSON.stringify({ email: cleanEmail.toLowerCase(), passcode: password }),
+          }),
+          4000,
+          'Admin verification request timed out.'
+        );
+        if (verifyRes.status === 401 || verifyRes.status === 403 || verifyRes.status === 429) {
+          const verifyErrJson = await verifyRes.json().catch(() => ({}));
+          const rejectMsg =
+            verifyErrJson?.error ||
+            `Wrong Password: Only the designated Admin password is accepted for ${OWNER_EMAIL}.`;
+          setAuthError(rejectMsg);
+          throw Object.assign(new Error(rejectMsg), { serverRejected: true });
+        }
+        if (verifyRes.ok) {
+          const verifyJson = await verifyRes.json().catch(() => ({}));
+          serverRequiresClaim = Boolean(verifyJson?.requiresClaim && !verifyJson?.configured);
+        }
+      } catch (err: any) {
+        if (err?.serverRejected) {
+          throw err;
+        }
+        // Static host without backend server falls back to Firebase Authentication
+      }
+    }
+
     pendingLoginMethodRef.current = 'Email/Password';
     await setPersistence(auth, inMemoryPersistence).catch(() => {});
     try {
       await signInWithEmailAndPassword(auth, cleanEmail, password);
+      if (isAdminAttempt && serverRequiresClaim) {
+        void authorizedApiFetch('/api/auth/admin-setup', {
+          method: 'POST',
+          body: JSON.stringify({ email: cleanEmail.toLowerCase(), passcode: password }),
+        }).catch(() => {});
+      }
     } catch (err: unknown) {
       pendingLoginMethodRef.current = null;
+      const errCode = (err as { code?: string } | null)?.code || '';
       const formatted = mapFirebaseAuthError(err, 'email');
       setAuthError(formatted);
-      throw new Error(formatted);
+      const canOfferAdminRecovery =
+        isAdminAttempt &&
+        (errCode === 'auth/invalid-credential' ||
+          errCode === 'auth/user-not-found' ||
+          errCode === 'auth/wrong-password');
+      throw Object.assign(new Error(formatted), { canOfferAdminRecovery });
+    }
+  };
+
+  const initializeAdminAccount = async (
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; alreadyExists?: boolean; serverRejected?: boolean; message: string }> => {
+    if (!auth || !isFirebaseConfigured()) {
+      return {
+        ok: false,
+        message: mapFirebaseAuthError({ code: 'auth/configuration-missing' }, 'signup'),
+      };
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!isOwnerEmail(cleanEmail)) {
+      return {
+        ok: false,
+        serverRejected: true,
+        message: `Admin initialization is strictly restricted to ${OWNER_EMAIL}.`,
+      };
+    }
+    if (!password || password.length < 6) {
+      return {
+        ok: false,
+        message: 'Enter your designated Admin password (minimum 6 characters).',
+      };
+    }
+
+    setAuthError(null);
+    let serverRequiresClaim = false;
+    try {
+      const verifyRes = await withTimeout(
+        authorizedApiFetch('/api/auth/admin-verify', {
+          method: 'POST',
+          body: JSON.stringify({ email: cleanEmail, passcode: password }),
+        }),
+        4000,
+        'Admin passcode check timed out.'
+      );
+      if (verifyRes.status === 401 || verifyRes.status === 403 || verifyRes.status === 429) {
+        const errJson = await verifyRes.json().catch(() => ({}));
+        const rejectMsg =
+          errJson?.error ||
+          `Wrong Password: Only the designated Admin password is accepted for ${OWNER_EMAIL}.`;
+        setAuthError(rejectMsg);
+        return { ok: false, serverRejected: true, message: rejectMsg };
+      }
+      if (verifyRes.ok) {
+        const verifyJson = await verifyRes.json().catch(() => ({}));
+        serverRequiresClaim = Boolean(verifyJson?.requiresClaim && !verifyJson?.configured);
+      }
+    } catch {
+      // Static host without backend server proceeds with Firebase setup
+    }
+
+    try {
+      await setPersistence(auth, inMemoryPersistence).catch(() => {});
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      registeringUidRef.current = cred.user.uid;
+      try {
+        if (serverRequiresClaim) {
+          await authorizedApiFetch('/api/auth/admin-setup', {
+            method: 'POST',
+            body: JSON.stringify({ email: cleanEmail, passcode: password }),
+          }).catch(() => {});
+        }
+        await updateProfile(cred.user, { displayName: 'WR Electronics Official' });
+        await sendEmailVerification(cred.user);
+        setVerificationCooldownSeconds(60);
+        setFirebaseUser(cred.user);
+        setStatus('verification_required');
+        return {
+          ok: true,
+          message: `Admin login initialized for ${cleanEmail}. Verify your email via the link sent to ${cleanEmail}, then click Refresh.`,
+        };
+      } finally {
+        registeringUidRef.current = null;
+      }
+    } catch (err: unknown) {
+      registeringUidRef.current = null;
+      const code = (err as { code?: string } | null)?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        return {
+          ok: false,
+          alreadyExists: true,
+          message: `${cleanEmail} already exists in Firebase Authentication with a different password. Click "Send Password Reset Link" below to set this password, or use "Continue with Google".`,
+        };
+      }
+      return { ok: false, message: mapFirebaseAuthError(err, 'signup') };
     }
   };
 
@@ -1214,6 +1381,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       await sendPasswordResetEmail(auth, cleanEmail);
+      setAuthError(null);
       void authorizedApiFetch('/api/audit/password-reset', {
         method: 'POST',
         body: JSON.stringify({ email: cleanEmail.toLowerCase() }),
@@ -1536,6 +1704,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         connectionStatus,
         signInWithGoogle,
         signInWithEmail,
+        initializeAdminAccount,
         registerWithEmail,
         requestPasswordReset,
         resendVerificationEmail,

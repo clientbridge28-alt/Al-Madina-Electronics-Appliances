@@ -213,7 +213,7 @@ const wpRuntimeConfig: ServerWpConfig = {
   syncOrdersAuto: false,
 };
 
-// MFA OTP store (persists to Firestore when adminDb is available, falls back to memory in local sandbox)
+// MFA OTP store & Admin passcode claim state (persists to Firestore when adminDb IAM is available, falls back cleanly in sandbox)
 interface OtpChallenge {
   codeHash: string;
   expiresAt: number;
@@ -221,10 +221,62 @@ interface OtpChallenge {
   attempts: number;
   used: boolean;
 }
+interface ClaimedAdminPasscodeRecord {
+  salt: string;
+  hash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+let claimedAdminPasscodeMemory: ClaimedAdminPasscodeRecord | null = null;
 const otpStore = new Map<string, OtpChallenge>();
 const otpRateLimiter = new Map<string, number[]>();
 const aiRateLimiter = new Map<string, number[]>();
 const resetAuditRateLimiter = new Map<string, number[]>();
+const adminAuthRateLimiter = new Map<string, number[]>();
+
+function getConfiguredEnvAdminPasscode(): string {
+  return String(process.env.ADMIN_PASSCODE || '').trim();
+}
+
+function hashPasscodeWithSalt(passcode: string, salt: string): string {
+  return crypto.scryptSync(passcode, salt, 64).toString('hex');
+}
+
+function timingSafeTextMatch(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+async function loadClaimedAdminPasscode(): Promise<ClaimedAdminPasscodeRecord | null> {
+  if (claimedAdminPasscodeMemory) return claimedAdminPasscodeMemory;
+  if (adminDb) {
+    try {
+      const snap = await adminDb.collection('adminConfig').doc('ownerPasscode').get();
+      if (snap.exists) {
+        const data = snap.data() as ClaimedAdminPasscodeRecord;
+        if (data?.salt && data?.hash) {
+          claimedAdminPasscodeMemory = data;
+          return data;
+        }
+      }
+    } catch {
+      // Ignore if Admin ADC IAM is unavailable in local sandbox
+    }
+  }
+  return null;
+}
+
+async function saveClaimedAdminPasscode(record: ClaimedAdminPasscodeRecord): Promise<void> {
+  claimedAdminPasscodeMemory = record;
+  if (adminDb) {
+    try {
+      await adminDb.collection('adminConfig').doc('ownerPasscode').set(record);
+    } catch {
+      // In-memory store remains active for current server process
+    }
+  }
+}
 
 async function saveOtpChallenge(uid: string, challenge: OtpChallenge): Promise<void> {
   otpStore.set(uid, challenge);
@@ -353,7 +405,24 @@ async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: Next
     return;
   }
   try {
-    const decoded = await adminAuth.verifyIdToken(match[1], true);
+    let decoded: DecodedIdToken;
+    try {
+      decoded = await adminAuth.verifyIdToken(match[1], true);
+    } catch (revokeErr: any) {
+      const errMsg = String(revokeErr?.message || revokeErr?.code || '');
+      if (
+        errMsg.includes('internal-error') ||
+        errMsg.includes('Identity Toolkit') ||
+        errMsg.includes('PERMISSION_DENIED') ||
+        errMsg.includes('SERVICE_DISABLED') ||
+        errMsg.includes('accessNotConfigured')
+      ) {
+        // Fallback to stateless JWT cryptographic verification when project IAM disables Identity Toolkit admin lookup
+        decoded = await adminAuth.verifyIdToken(match[1]);
+      } else {
+        throw revokeErr;
+      }
+    }
     if (!decoded.email_verified) {
       res.status(403).json({ error: 'Email verification is required.' });
       return;
@@ -516,7 +585,9 @@ async function startServer() {
   });
 
   // ---------------- HEALTH & CAPABILITY STATUS ----------------
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    const envPasscode = getConfiguredEnvAdminPasscode();
+    const claimedPasscode = await loadClaimedAdminPasscode();
     res.json({
       status: 'ok',
       cloudRunReady: true,
@@ -532,8 +603,168 @@ async function startServer() {
       ownerEmail: CANONICAL_OWNER_EMAIL,
       ownerEmails: CANONICAL_OWNER_EMAILS,
       ownerAlertEmail: OWNER_ALERT_EMAIL,
+      adminPasscodeConfigured: Boolean(envPasscode || claimedPasscode),
       wordpressConfigured: Boolean(wpRuntimeConfig.siteUrl && (wpRuntimeConfig.wcKey || wpRuntimeConfig.appPassword)),
     });
+  });
+
+  // ---------------- ADMIN CREDENTIAL VERIFICATION & FIRST-RUN CLAIM ----------------
+  app.get('/api/auth/admin-status', async (_req: Request, res: Response) => {
+    const envPasscode = getConfiguredEnvAdminPasscode();
+    const claimedPasscode = await loadClaimedAdminPasscode();
+    res.json({
+      ownerEmail: CANONICAL_OWNER_EMAIL,
+      configured: Boolean(envPasscode || claimedPasscode),
+      viaEnv: Boolean(envPasscode),
+      claimed: Boolean(claimedPasscode),
+    });
+  });
+
+  app.post('/api/auth/admin-setup', async (req: Request, res: Response) => {
+    const ipAddress = extractClientIp(req);
+    const now = Date.now();
+    const recent = (adminAuthRateLimiter.get(ipAddress) || []).filter(t => now - t < 10 * 60 * 1000);
+    if (recent.length >= 15) {
+      res.status(429).json({ error: 'Too many authentication setup attempts. Please wait a few minutes.' });
+      return;
+    }
+    recent.push(now);
+    adminAuthRateLimiter.set(ipAddress, recent);
+
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const passcode = String(req.body?.passcode || '');
+    if (!isCanonicalOwnerEmail(email)) {
+      res.status(403).json({ error: `Only canonical Admin email (${CANONICAL_OWNER_EMAIL}) can claim Admin credentials.` });
+      return;
+    }
+    if (passcode.length < 6 || passcode.length > 256) {
+      res.status(400).json({ error: 'Admin password must be between 6 and 256 characters.' });
+      return;
+    }
+
+    const envPasscode = getConfiguredEnvAdminPasscode();
+    const existingClaim = await loadClaimedAdminPasscode();
+    if (envPasscode || existingClaim) {
+      res.status(409).json({
+        claimed: false,
+        alreadyConfigured: true,
+        error: 'Admin passcode is already locked on this server.',
+      });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = hashPasscodeWithSalt(passcode, salt);
+    const nowIso = new Date().toISOString();
+    await saveClaimedAdminPasscode({
+      salt,
+      hash,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    await recordServerSecurityEvent({
+      type: 'ADMIN_PASSCODE_CLAIMED',
+      severity: 'INFO',
+      actorUid: 'first-run-setup',
+      actorEmail: email,
+      title: `Admin Passcode Claimed: ${email}`,
+      details: `First-run server Admin passcode claimed for ${email} from IP ${ipAddress}.`,
+      notifiedOwner: false,
+      emailStatus: 'N/A',
+    });
+
+    res.status(201).json({ claimed: true, ownerEmail: CANONICAL_OWNER_EMAIL });
+  });
+
+  app.post('/api/auth/admin-verify', async (req: Request, res: Response) => {
+    const ipAddress = extractClientIp(req);
+    const now = Date.now();
+    const recent = (adminAuthRateLimiter.get(ipAddress) || []).filter(t => now - t < 10 * 60 * 1000);
+    if (recent.length >= 15) {
+      res.status(429).json({ verified: false, error: 'Too many Admin password attempts. Please wait 10 minutes.' });
+      return;
+    }
+    recent.push(now);
+    adminAuthRateLimiter.set(ipAddress, recent);
+
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const passcode = String(req.body?.passcode || '');
+    if (!isCanonicalOwnerEmail(email)) {
+      res.status(403).json({
+        verified: false,
+        configured: true,
+        error: `Admin access is strictly restricted to ${CANONICAL_OWNER_EMAIL}.`,
+      });
+      return;
+    }
+    if (!passcode) {
+      res.status(400).json({ verified: false, configured: true, error: 'Password is required.' });
+      return;
+    }
+
+    const envPasscode = getConfiguredEnvAdminPasscode();
+    const claimed = await loadClaimedAdminPasscode();
+    if (!envPasscode && !claimed) {
+      res.json({
+        verified: false,
+        configured: false,
+        requiresClaim: true,
+        ownerEmail: CANONICAL_OWNER_EMAIL,
+      });
+      return;
+    }
+
+    let matched = false;
+    if (envPasscode) {
+      matched = timingSafeTextMatch(passcode, envPasscode);
+    } else if (claimed) {
+      const candidateHash = hashPasscodeWithSalt(passcode, claimed.salt);
+      matched = timingSafeTextMatch(candidateHash, claimed.hash);
+    }
+
+    if (!matched) {
+      await recordServerSecurityEvent({
+        type: 'ADMIN_LOGIN_BLOCKED',
+        severity: 'WARNING',
+        actorUid: 'password-gate',
+        actorEmail: email,
+        title: `Blocked Admin Login Attempt: ${email}`,
+        details: `Incorrect Admin password submitted for ${email} from IP ${ipAddress}.`,
+        notifiedOwner: false,
+        emailStatus: 'N/A',
+      });
+      res.status(401).json({
+        verified: false,
+        configured: true,
+        error: `Wrong Password: Only the designated Admin password is accepted for ${CANONICAL_OWNER_EMAIL}.`,
+      });
+      return;
+    }
+
+    res.json({
+      verified: true,
+      configured: true,
+      ownerEmail: CANONICAL_OWNER_EMAIL,
+    });
+  });
+
+  app.post('/api/auth/admin-passcode-rotate', requireFirebaseAuth, requireOwner, async (req: AuthedRequest, res: Response) => {
+    const newPasscode = String(req.body?.passcode || '');
+    if (newPasscode.length < 6 || newPasscode.length > 256) {
+      res.status(400).json({ error: 'New Admin password must be between 6 and 256 characters.' });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = hashPasscodeWithSalt(newPasscode, salt);
+    const nowIso = new Date().toISOString();
+    await saveClaimedAdminPasscode({
+      salt,
+      hash,
+      createdAt: (await loadClaimedAdminPasscode())?.createdAt || nowIso,
+      updatedAt: nowIso,
+    });
+    res.json({ updated: true, ownerEmail: CANONICAL_OWNER_EMAIL });
   });
 
   // ---------------- OWNER SECURITY NOTIFICATIONS ----------------
@@ -805,15 +1036,20 @@ async function startServer() {
   app.post('/api/mfa/request', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
     if (!isSmtpConfigured()) {
       res.status(503).json({
-        error: 'SMTP server credentials are not configured, so MFA OTP email cannot be dispatched.',
+        error: `SMTP server credentials are not configured, so the login OTP code cannot be emailed to ${CANONICAL_OWNER_EMAIL}.`,
         smtpConfigured: false,
       });
       return;
     }
 
     const uid = req.firebaseUser!.uid;
-    const email = req.firebaseUser!.email!;
+    const requesterEmail = String(req.firebaseUser!.email || '').trim().toLowerCase();
+    const requesterName = String(req.staffProfile?.name || req.firebaseUser?.name || requesterEmail || 'User');
+    const requesterRole = String(req.staffProfile?.role || (isCanonicalOwnerEmail(requesterEmail) ? 'Owner' : 'Staff'));
+    const isRequesterOwner = isCanonicalOwnerEmail(requesterEmail);
+    const clientIp = extractClientIp(req);
     const now = Date.now();
+
     const existing = await loadOtpChallenge(uid);
     if (existing && !existing.used && existing.lastSentAt && now - existing.lastSentAt < 60_000) {
       const retryAfterSeconds = Math.max(1, Math.ceil((60_000 - (now - existing.lastSentAt)) / 1000));
@@ -840,18 +1076,60 @@ async function startServer() {
       used: false,
     });
 
-    const mailRes = await sendSecurityEmail(
-      'Al-Madina ERP — One-Time Verification Code',
-      `<p>Your Al-Madina Electronics ERP verification code is:</p><h1 style="letter-spacing:4px;font-family:monospace;">${otp}</h1><p>Valid for 5 minutes. Never share this code with anyone.</p>`,
-      email
-    );
+    // All login verification / approval codes are sent strictly to canonical Admin email (wrelectronicsofficial@gmail.com)
+    const deliveryTarget = CANONICAL_OWNER_EMAIL;
+    const emailSubject = isRequesterOwner
+      ? 'Al-Madina ERP — Admin 2FA Verification Code'
+      : `[Al-Madina ERP] Login Approval Code for ${requesterName} (${requesterEmail})`;
+    const emailHtml = isRequesterOwner
+      ? `<div style="font-family:sans-serif;padding:20px;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="margin:0 0 8px;color:#0f172a;">Admin Verification Code</h2>
+          <p style="margin:0 0 12px;color:#334155;">Use this 6-digit verification code to unlock SuperAdminView for <strong>${requesterEmail}</strong>:</p>
+          <h1 style="letter-spacing:6px;font-family:monospace;color:#1d4ed8;margin:12px 0;">${otp}</h1>
+          <p style="font-size:12px;color:#64748b;">IP: <code>${clientIp}</code> | Time: ${new Date(now).toISOString()} | Valid for 5 minutes.</p>
+        </div>`
+      : `<div style="font-family:sans-serif;padding:20px;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="margin:0 0 8px;color:#0f172a;">Staff / User Login Approval Code</h2>
+          <p style="margin:0 0 10px;color:#334155;">Someone is signing in to Al-Madina Electronics &amp; Appliances ERP:</p>
+          <ul style="font-size:13px;color:#1e293b;line-height:1.6;">
+            <li><strong>Name:</strong> ${requesterName}</li>
+            <li><strong>Email:</strong> <code>${requesterEmail}</code></li>
+            <li><strong>Role:</strong> ${requesterRole}</li>
+            <li><strong>IP Address:</strong> <code>${clientIp}</code></li>
+            <li><strong>Time:</strong> ${new Date(now).toISOString()}</li>
+          </ul>
+          <p style="margin:12px 0 4px;color:#334155;">Share this 6-digit approval code ONLY if you authorize this login:</p>
+          <h1 style="letter-spacing:6px;font-family:monospace;color:#1d4ed8;margin:8px 0;">${otp}</h1>
+          <p style="font-size:12px;color:#64748b;">Code valid for 5 minutes (single-use).</p>
+        </div>`;
+
+    const mailRes = await sendSecurityEmail(emailSubject, emailHtml, deliveryTarget);
 
     if (!mailRes.sent) {
       res.status(502).json({ error: mailRes.reason || 'Failed to send OTP email' });
       return;
     }
 
-    res.json({ sent: true, expiresInSeconds: 300, resendCooldownSeconds: 60 });
+    if (!isRequesterOwner) {
+      await recordServerSecurityEvent({
+        type: 'LOGIN_APPROVAL_OTP_SENT',
+        severity: 'INFO',
+        actorUid: uid,
+        actorEmail: requesterEmail,
+        title: `Login OTP Sent to Admin for ${requesterEmail}`,
+        details: `Sent 6-digit login approval code for ${requesterName} (${requesterEmail}) to ${deliveryTarget} from IP ${clientIp}.`,
+        notifiedOwner: true,
+        emailStatus: 'Sent',
+      });
+    }
+
+    res.json({
+      sent: true,
+      sentToAdmin: !isRequesterOwner,
+      deliveryTarget,
+      expiresInSeconds: 300,
+      resendCooldownSeconds: 60,
+    });
   });
 
   app.post('/api/mfa/verify', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
