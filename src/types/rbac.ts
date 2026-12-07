@@ -75,10 +75,13 @@ export type PermissionsMatrix = Partial<Record<ModulePermissionKey, PermissionAc
 
 export type ExtendedUserRole =
   | 'Owner'
+  | 'Administrator'
   | 'Manager'
   | 'Accountant'
   | 'Cashier'
   | 'StockManager'
+  | 'InventoryManager'
+  | 'SalesStaff'
   | 'RecoveryOfficer'
   | 'Receptionist'
   | 'Custom';
@@ -158,8 +161,14 @@ export interface AdminLoginAudit {
   email: string;
   userName: string;
   role: string;
-  eventType: 'ADMIN_LOGIN_SUCCESS' | 'ADMIN_SESSION_RESUME' | 'ADMIN_2FA_PASSED' | 'ADMIN_2FA_FAILED' | 'ADMIN_LOGIN_BLOCKED';
-  authMethod: 'Google' | 'Email/Password' | '2FA Email OTP' | '2FA Re-Auth' | 'Session Restore';
+  eventType:
+    | 'ADMIN_LOGIN_SUCCESS'
+    | 'ADMIN_LOGOUT'
+    | 'ADMIN_SESSION_RESUME'
+    | 'ADMIN_2FA_PASSED'
+    | 'ADMIN_2FA_FAILED'
+    | 'ADMIN_LOGIN_BLOCKED';
+  authMethod: 'Google' | 'Email/Password' | '2FA Email OTP' | '2FA Re-Auth' | 'Session Restore' | 'Logout';
   ipAddress: string;
   userAgent?: string;
   status: 'Success' | 'Verified' | 'Failed' | 'Blocked';
@@ -167,19 +176,13 @@ export interface AdminLoginAudit {
   timestamp: string;
 }
 
-export const OWNER_EMAIL = 'clientbridge28@gmail.com';
-export const SECONDARY_ADMIN_EMAIL = 'wrelectronicsofficial@gmail.com';
-export const ADMIN_OWNER_EMAILS: readonly string[] = [
-  OWNER_EMAIL,
-  SECONDARY_ADMIN_EMAIL,
-];
-export const MANDATORY_SUPERADMIN_2FA_EMAILS: readonly string[] = [
-  SECONDARY_ADMIN_EMAIL,
-];
+export const OWNER_EMAIL = 'wrelectronicsofficial@gmail.com';
+export const ADMIN_OWNER_EMAILS: readonly string[] = [OWNER_EMAIL];
+export const MANDATORY_SUPERADMIN_2FA_EMAILS: readonly string[] = [OWNER_EMAIL];
 
 export function isOwnerEmail(email?: string | null): boolean {
   const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized && ADMIN_OWNER_EMAILS.includes(normalized));
+  return Boolean(normalized && normalized === OWNER_EMAIL);
 }
 
 export function requiresMandatorySuperAdmin2FA(email?: string | null): boolean {
@@ -200,6 +203,31 @@ export function buildFullOwnerPermissions(): PermissionsMatrix {
 export function getDefaultPermissionsForRole(role: ExtendedUserRole): PermissionsMatrix {
   if (role === 'Owner') {
     return buildFullOwnerPermissions();
+  }
+  if (role === 'Administrator') {
+    return {
+      dashboard: ['VIEW', 'EXPORT'],
+      pos: ['VIEW', 'CREATE', 'EDIT', 'DELETE', 'EXPORT'],
+      salesReturns: ['VIEW', 'CREATE', 'APPROVE', 'EXPORT'],
+      inventory: ['VIEW', 'CREATE', 'EDIT', 'DELETE', 'EXPORT'],
+      purchases: ['VIEW', 'CREATE', 'EDIT', 'EXPORT'],
+      purchaseReturns: ['VIEW', 'CREATE', 'APPROVE', 'EXPORT'],
+      installments: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT'],
+      customers: ['VIEW', 'CREATE', 'EDIT', 'EXPORT'],
+      suppliers: ['VIEW', 'CREATE', 'EDIT', 'EXPORT'],
+      attendance: ['VIEW', 'CREATE', 'EDIT', 'MANAGE'],
+      tasks: ['VIEW', 'CREATE', 'EDIT', 'DELETE'],
+      visitors: ['VIEW', 'CREATE', 'EDIT'],
+      accounting: ['VIEW', 'CREATE', 'EDIT', 'APPROVE', 'EXPORT'],
+      ledgers: ['VIEW', 'EXPORT'],
+      cheques: ['VIEW', 'CREATE', 'EDIT', 'APPROVE'],
+      reports: ['VIEW', 'EXPORT'],
+      targets: ['VIEW', 'CREATE', 'EDIT'],
+      audit: ['VIEW', 'EXPORT'],
+      settings: ['VIEW', 'EDIT'],
+      wordpress: ['VIEW'],
+      admin: ['VIEW', 'EDIT'],
+    };
   }
   if (role === 'Manager') {
     return {
@@ -258,7 +286,19 @@ export function getDefaultPermissionsForRole(role: ExtendedUserRole): Permission
       cheques: ['VIEW', 'CREATE'],
     };
   }
-  if (role === 'StockManager') {
+  if (role === 'SalesStaff') {
+    return {
+      dashboard: ['VIEW'],
+      pos: ['VIEW', 'CREATE', 'EXPORT'],
+      salesReturns: ['VIEW', 'CREATE'],
+      inventory: ['VIEW'],
+      installments: ['VIEW', 'CREATE', 'EDIT'],
+      customers: ['VIEW', 'CREATE', 'EDIT'],
+      visitors: ['VIEW', 'CREATE', 'EDIT'],
+      tasks: ['VIEW', 'EDIT'],
+    };
+  }
+  if (role === 'StockManager' || role === 'InventoryManager') {
     return {
       dashboard: ['VIEW'],
       inventory: ['VIEW', 'CREATE', 'EDIT', 'EXPORT'],

@@ -7,6 +7,7 @@ import {
   getDocFromServer,
 } from 'firebase/firestore';
 import { getAuth, type Auth } from 'firebase/auth';
+import { getDatabase, type Database } from 'firebase/database';
 import firebaseConfigJson from '../../firebase-applet-config.json';
 
 export interface FirebaseConfig {
@@ -17,6 +18,7 @@ export interface FirebaseConfig {
   messagingSenderId: string;
   appId: string;
   firestoreDatabaseId?: string;
+  databaseUrl?: string;
   oAuthClientId?: string;
 }
 
@@ -25,6 +27,7 @@ export interface FirebaseRuntimeDiagnostics {
   authDomain: string;
   storageBucket: string;
   firestoreDatabaseId: string;
+  databaseUrl: string;
   configuredVia: 'env' | 'firebase-applet-config' | 'merged' | 'unconfigured';
   isConfigured: boolean;
   missingFields: string[];
@@ -32,6 +35,7 @@ export interface FirebaseRuntimeDiagnostics {
   apiBaseUrl: string;
   authInitialized: boolean;
   firestoreInitialized: boolean;
+  rtdbInitialized: boolean;
   apiKeyPresent: boolean;
   appIdPresent: boolean;
   initError: string | null;
@@ -83,6 +87,7 @@ export function resolveFirebaseConfig(
   const cleanEnvMessagingSenderId = sanitizeCleanEnvField(env.VITE_FIREBASE_MESSAGING_SENDER_ID);
   const cleanEnvAppId = sanitizeCleanEnvField(env.VITE_FIREBASE_APP_ID);
   const cleanEnvDbId = sanitizeCleanEnvField(env.VITE_FIREBASE_DATABASE_ID);
+  const cleanEnvRtdbUrl = sanitizeCleanEnvField(env.VITE_FIREBASE_DATABASE_URL);
 
   const bundledProject = isPlaceholderValue(bundledConfig.projectId) ? '' : String(bundledConfig.projectId || '').trim();
   const bundledApiKey = isPlaceholderValue(bundledConfig.apiKey) ? '' : String(bundledConfig.apiKey || '').trim();
@@ -125,6 +130,7 @@ export function resolveFirebaseConfig(
       messagingSenderId: cleanEnvMessagingSenderId,
       appId: cleanEnvAppId,
       firestoreDatabaseId: effectiveDbId(cleanEnvDbId, cleanEnvProject),
+      databaseUrl: cleanEnvRtdbUrl || `https://${cleanEnvProject}-default-rtdb.firebaseio.com`,
       oAuthClientId: undefined,
     };
   }
@@ -132,6 +138,9 @@ export function resolveFirebaseConfig(
   // Same project (or bundled projectId like "al-madina-electronics" with empty Web SDK fields):
   // Prefer clean VITE_FIREBASE_* fields and fill any missing fields from bundled JSON or canonical defaults.
   const effectiveProject = cleanEnvProject || bundledProject;
+  const bundledRtdbUrl = isPlaceholderValue((bundledConfig as any).databaseUrl)
+    ? ''
+    : String((bundledConfig as any).databaseUrl || '').trim();
   return {
     apiKey: cleanEnvApiKey || bundledApiKey,
     authDomain: cleanEnvAuthDomain || bundledAuthDomain || (effectiveProject ? `${effectiveProject}.firebaseapp.com` : ''),
@@ -141,6 +150,7 @@ export function resolveFirebaseConfig(
     messagingSenderId: cleanEnvMessagingSenderId || bundledSenderId,
     appId: cleanEnvAppId || bundledAppId,
     firestoreDatabaseId: effectiveDbId(cleanEnvDbId || bundledDbId, effectiveProject),
+    databaseUrl: cleanEnvRtdbUrl || bundledRtdbUrl || (effectiveProject ? `https://${effectiveProject}-default-rtdb.firebaseio.com` : ''),
     oAuthClientId: bundledConfig.oAuthClientId,
   };
 }
@@ -174,6 +184,7 @@ export function isFirebaseConfigured(): boolean {
 let app: FirebaseApp | null = null;
 let db: Firestore | null = null;
 let auth: Auth | null = null;
+let rtdb: Database | null = null;
 let firebaseInitError: string | null = null;
 
 if (isFirebaseConfigured()) {
@@ -187,6 +198,7 @@ if (isFirebaseConfigured()) {
       storageBucket: cfg.storageBucket,
       messagingSenderId: cfg.messagingSenderId,
       appId: cfg.appId,
+      ...(cfg.databaseUrl ? { databaseURL: cfg.databaseUrl } : {}),
     };
     app = apps.length > 0 ? apps[0] : initializeApp(firebaseWebOptions);
     try {
@@ -197,6 +209,14 @@ if (isFirebaseConfigured()) {
       db = cfg.firestoreDatabaseId ? getFirestore(app, cfg.firestoreDatabaseId) : getFirestore(app);
     }
     auth = getAuth(app);
+    if (cfg.databaseUrl) {
+      try {
+        rtdb = getDatabase(app, cfg.databaseUrl);
+      } catch (rtdbErr) {
+        console.warn('Firebase RTDB initialization warning (presence will fall back gracefully):', rtdbErr);
+        rtdb = null;
+      }
+    }
     if (typeof window !== 'undefined') {
       console.info('[Al-Madina ERP] Active Firebase Config:', {
         projectId: app.options.projectId,
@@ -273,6 +293,7 @@ export function getFirebaseRuntimeDiagnostics(): FirebaseRuntimeDiagnostics {
     authDomain: cfg.authDomain || '(none)',
     storageBucket: cfg.storageBucket || '(none)',
     firestoreDatabaseId: cfg.firestoreDatabaseId || '(default)',
+    databaseUrl: cfg.databaseUrl || '(none)',
     configuredVia,
     isConfigured: configured,
     missingFields,
@@ -280,13 +301,14 @@ export function getFirebaseRuntimeDiagnostics(): FirebaseRuntimeDiagnostics {
     apiBaseUrl: getApiBaseUrl() || '(same-origin)',
     authInitialized: Boolean(auth),
     firestoreInitialized: Boolean(db),
+    rtdbInitialized: Boolean(rtdb),
     apiKeyPresent: !isPlaceholderValue(cfg.apiKey),
     appIdPresent: !isPlaceholderValue(cfg.appId),
     initError: firebaseInitError,
   };
 }
 
-export { app, db, auth };
+export { app, db, auth, rtdb };
 
 export const OperationType = {
   CREATE: 'create',

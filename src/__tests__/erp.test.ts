@@ -115,7 +115,17 @@ import {
   updateCloudSessionUser,
   updateCommitmentStatus,
 } from '../services/storage';
-import { mapFirebaseAuthError, resolveAuthenticatedProfile, withTimeout } from '../context/AuthContext';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  evaluatePasswordStrength,
+  FIREBASE_AUTH_PERSISTENCE_MODE,
+  mapFirebaseAuthError,
+  resolveAuthenticatedProfile,
+  validateRegistrationInput,
+  withTimeout,
+} from '../context/AuthContext';
+import { computePresenceFromRaw } from '../services/presence';
 import { buildFullOwnerPermissions, ERP_MODULE_DEFINITIONS, getDefaultPermissionsForRole, isOwnerEmail, requiresMandatorySuperAdmin2FA } from '../types/rbac';
 import type { ChequeRecord, Customer, InstallmentAccount, Product, Supplier } from '../types/erp';
 
@@ -1179,8 +1189,8 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     setActiveUser({
       id: 'owner-1',
       uid: 'owner-1',
-      name: 'Owner Al-Madina',
-      email: 'clientbridge28@gmail.com',
+      name: 'WR Electronics Official',
+      email: 'wrelectronicsofficial@gmail.com',
       role: 'Owner',
       phone: '0300-0000000',
       active: true,
@@ -2082,8 +2092,8 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     const ownerFallback = resolveAuthenticatedProfile(
       {
         uid: 'owner-uid-1',
-        email: 'clientbridge28@gmail.com',
-        displayName: 'Showroom Owner',
+        email: 'wrelectronicsofficial@gmail.com',
+        displayName: 'WR Electronics Official',
         phoneNumber: null,
         emailVerified: true,
       },
@@ -2094,6 +2104,18 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
       expect(ownerFallback.profile.role).toBe('Owner');
       expect(ownerFallback.needsOwnerBootstrap).toBe(true);
     }
+
+    const formerSecondaryOwner = resolveAuthenticatedProfile(
+      {
+        uid: 'legacy-uid-1',
+        email: 'clientbridge28@gmail.com',
+        displayName: 'Legacy User',
+        phoneNumber: null,
+        emailVerified: true,
+      },
+      null
+    );
+    expect(formerSecondaryOwner.allowed).toBe(false);
 
     const unprovisionedStaff = resolveAuthenticatedProfile(
       {
@@ -2108,29 +2130,29 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(unprovisionedStaff.allowed).toBe(false);
   });
 
-  it('22. Authorizes wrelectronicsofficial@gmail.com as full Admin/Owner with complete 21-module access alongside primary owner', () => {
+  it('22. Enforces wrelectronicsofficial@gmail.com as the sole canonical Admin/Owner with complete 21-module access', () => {
     expect(isOwnerEmail('wrelectronicsofficial@gmail.com')).toBe(true);
     expect(isOwnerEmail('WRElectronicsOfficial@gmail.com')).toBe(true);
-    expect(isOwnerEmail('clientbridge28@gmail.com')).toBe(true);
+    expect(isOwnerEmail('clientbridge28@gmail.com')).toBe(false);
     expect(isOwnerEmail('cashier@almadina.pk')).toBe(false);
 
-    const secondaryAdmin = resolveAuthenticatedProfile(
+    const canonicalOwner = resolveAuthenticatedProfile(
       {
         uid: 'admin-uid-wr',
         email: 'wrelectronicsofficial@gmail.com',
-        displayName: 'WR Electronics Admin',
+        displayName: 'WR Electronics Official',
         phoneNumber: null,
         emailVerified: true,
       },
       null
     );
-    expect(secondaryAdmin.allowed).toBe(true);
-    if (secondaryAdmin.allowed) {
-      expect(secondaryAdmin.profile.role).toBe('Owner');
-      expect(secondaryAdmin.profile.email).toBe('wrelectronicsofficial@gmail.com');
-      expect(secondaryAdmin.needsOwnerBootstrap).toBe(true);
+    expect(canonicalOwner.allowed).toBe(true);
+    if (canonicalOwner.allowed) {
+      expect(canonicalOwner.profile.role).toBe('Owner');
+      expect(canonicalOwner.profile.email).toBe('wrelectronicsofficial@gmail.com');
+      expect(canonicalOwner.needsOwnerBootstrap).toBe(true);
       for (const mod of ERP_MODULE_DEFINITIONS) {
-        expect(secondaryAdmin.profile.permissions?.[mod.key]).toEqual(
+        expect(canonicalOwner.profile.permissions?.[mod.key]).toEqual(
           expect.arrayContaining(['VIEW', 'CREATE', 'EDIT', 'DELETE', 'EXPORT', 'APPROVE', 'MANAGE'])
         );
       }
@@ -2671,5 +2693,220 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(ledger.length).toBeGreaterThanOrEqual(4);
     expect(ledger[ledger.length - 1].balance).toBe(200000);
     expect(getCustomerById(customer.id)?.currentBalance).toBe(200000);
+  });
+
+  it('31. Eliminates automatic login persistence by enforcing inMemoryPersistence and zero browserLocalPersistence references', () => {
+    expect(FIREBASE_AUTH_PERSISTENCE_MODE).toBe('inMemoryPersistence');
+    const authSrc = readFileSync(resolve(process.cwd(), 'src/context/AuthContext.tsx'), 'utf8');
+    expect(authSrc).toContain('inMemoryPersistence');
+    expect(authSrc).not.toContain('browserLocalPersistence');
+  });
+
+  it('32. Enforces password complexity and registration input validation rules', () => {
+    const weak = evaluatePasswordStrength('abc');
+    expect(weak.valid).toBe(false);
+    expect(weak.label).toBe('Weak');
+
+    const missingSpecial = evaluatePasswordStrength('Pakixtan987');
+    expect(missingSpecial.valid).toBe(false);
+    expect(missingSpecial.hasUpper).toBe(true);
+    expect(missingSpecial.hasLower).toBe(true);
+    expect(missingSpecial.hasNumber).toBe(true);
+    expect(missingSpecial.hasSpecial).toBe(false);
+
+    const strong = evaluatePasswordStrength('Pakixtan987@.');
+    expect(strong.valid).toBe(true);
+    expect(strong.score).toBe(5);
+    expect(strong.label).toBe('Strong');
+
+    expect(
+      validateRegistrationInput({
+        fullName: 'A',
+        email: 'staff@almadina.pk',
+        password: 'StrongPassword1!',
+        confirmPassword: 'StrongPassword1!',
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateRegistrationInput({
+        fullName: 'Usman Tariq',
+        email: 'invalid-email',
+        password: 'StrongPassword1!',
+        confirmPassword: 'StrongPassword1!',
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateRegistrationInput({
+        fullName: 'Usman Tariq',
+        email: 'usman@almadina.pk',
+        password: 'StrongPassword1!',
+        confirmPassword: 'MismatchPassword1!',
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateRegistrationInput({
+        fullName: 'Usman Tariq',
+        email: 'usman@almadina.pk',
+        password: 'StrongPassword1!',
+        confirmPassword: 'StrongPassword1!',
+      }).ok
+    ).toBe(true);
+  });
+
+  it('33. Rejects unverified, pending-approval, suspended, and unprovisioned accounts in resolveAuthenticatedProfile', () => {
+    const unverified = resolveAuthenticatedProfile(
+      {
+        uid: 'u-unverified',
+        email: 'wrelectronicsofficial@gmail.com',
+        displayName: 'WR Electronics Official',
+        phoneNumber: null,
+        emailVerified: false,
+      },
+      null
+    );
+    expect(unverified.allowed).toBe(false);
+    if (!unverified.allowed) {
+      expect(unverified.securityEventType).toBe('UNVERIFIED_EMAIL_LOGIN');
+    }
+
+    const pendingUser = resolveAuthenticatedProfile(
+      {
+        uid: 'u-pending',
+        email: 'newstaff@almadina.pk',
+        displayName: 'New Staff',
+        phoneNumber: null,
+        emailVerified: true,
+      },
+      {
+        id: 'u-pending',
+        uid: 'u-pending',
+        orgId: 'al-madina-main',
+        name: 'New Staff',
+        email: 'newstaff@almadina.pk',
+        role: 'Custom',
+        customRoleName: 'Pending Approval',
+        phone: '',
+        active: false,
+        suspended: false,
+        pendingApproval: true,
+        sessionVersion: 1,
+        permissions: {},
+        lastLogin: '2026-12-06T00:00:00.000Z',
+      }
+    );
+    expect(pendingUser.allowed).toBe(false);
+    if (!pendingUser.allowed) {
+      expect(pendingUser.securityEventType).toBe('PENDING_APPROVAL_LOGIN');
+    }
+
+    const suspendedUser = resolveAuthenticatedProfile(
+      {
+        uid: 'u-suspended',
+        email: 'suspended@almadina.pk',
+        displayName: 'Suspended Staff',
+        phoneNumber: null,
+        emailVerified: true,
+      },
+      {
+        id: 'u-suspended',
+        uid: 'u-suspended',
+        orgId: 'al-madina-main',
+        name: 'Suspended Staff',
+        email: 'suspended@almadina.pk',
+        role: 'Cashier',
+        phone: '',
+        active: true,
+        suspended: true,
+        suspendedReason: 'Policy violation',
+        sessionVersion: 2,
+        permissions: getDefaultPermissionsForRole('Cashier'),
+        lastLogin: '2026-12-06T00:00:00.000Z',
+      }
+    );
+    expect(suspendedUser.allowed).toBe(false);
+    if (!suspendedUser.allowed) {
+      expect(suspendedUser.securityEventType).toBe('SUSPENDED_OR_INACTIVE_LOGIN');
+    }
+
+    const approvedStaff = resolveAuthenticatedProfile(
+      {
+        uid: 'u-active-staff',
+        email: 'sales@almadina.pk',
+        displayName: 'Bilal Sales',
+        phoneNumber: null,
+        emailVerified: true,
+      },
+      {
+        id: 'u-active-staff',
+        uid: 'u-active-staff',
+        orgId: 'al-madina-main',
+        name: 'Bilal Sales',
+        email: 'sales@almadina.pk',
+        role: 'SalesStaff',
+        phone: '0300-1234567',
+        active: true,
+        suspended: false,
+        sessionVersion: 1,
+        permissions: getDefaultPermissionsForRole('SalesStaff'),
+        lastLogin: '2026-12-06T00:00:00.000Z',
+      }
+    );
+    expect(approvedStaff.allowed).toBe(true);
+    if (approvedStaff.allowed) {
+      expect(approvedStaff.profile.role).toBe('SalesStaff');
+      expect(approvedStaff.needsOwnerBootstrap).toBe(false);
+    }
+  });
+
+  it('34. Aggregates multi-tab RTDB presence accurately in computePresenceFromRaw', () => {
+    const multiTab = computePresenceFromRaw('uid-1', {
+      connections: {
+        tabA: { connectedAt: 1700000000000 },
+        tabB: { connectedAt: 1700000005000 },
+      },
+      lastOnline: 1700000005000,
+      email: 'sales@almadina.pk',
+      displayName: 'Sales Officer',
+    });
+    expect(multiTab.online).toBe(true);
+    expect(multiTab.activeConnections).toBe(2);
+    expect(multiTab.lastOnlineAt).toBe(new Date(1700000005000).toISOString());
+
+    const oneTabLeft = computePresenceFromRaw('uid-1', {
+      connections: {
+        tabB: { connectedAt: 1700000005000 },
+      },
+      lastOnline: 1700000010000,
+    });
+    expect(oneTabLeft.online).toBe(true);
+    expect(oneTabLeft.activeConnections).toBe(1);
+
+    const offline = computePresenceFromRaw('uid-1', {
+      connections: {},
+      lastOnline: 1700000099000,
+    });
+    expect(offline.online).toBe(false);
+    expect(offline.activeConnections).toBe(0);
+    expect(offline.lastOnlineAt).toBe(new Date(1700000099000).toISOString());
+  });
+
+  it('35. Provides RBAC permission presets for Administrator, InventoryManager, and SalesStaff roles', () => {
+    const adminPerms = getDefaultPermissionsForRole('Administrator');
+    expect(adminPerms.dashboard).toContain('VIEW');
+    expect(adminPerms.pos).toContain('CREATE');
+    expect(adminPerms.admin).toEqual(['VIEW', 'EDIT']);
+    expect(adminPerms.admin).not.toContain('MANAGE');
+
+    const invPerms = getDefaultPermissionsForRole('InventoryManager');
+    expect(invPerms.inventory).toEqual(expect.arrayContaining(['VIEW', 'CREATE', 'EDIT', 'EXPORT']));
+    expect(invPerms.purchases).toContain('VIEW');
+
+    const salesPerms = getDefaultPermissionsForRole('SalesStaff');
+    expect(salesPerms.pos).toEqual(expect.arrayContaining(['VIEW', 'CREATE', 'EXPORT']));
+    expect(salesPerms.customers).toEqual(expect.arrayContaining(['VIEW', 'CREATE', 'EDIT']));
+    expect(salesPerms.accounting).toBeUndefined();
   });
 });

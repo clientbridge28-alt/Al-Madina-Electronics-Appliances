@@ -251,19 +251,27 @@ export const AuditBackupView: React.FC = () => {
           <div className="p-4 rounded-xl bg-slate-800/50 border border-slate-700/50 space-y-1">
             <span className="font-bold text-blue-400 uppercase tracking-wider text-[10px] block">Cloud Persistence</span>
             <p className="text-slate-300 font-medium">Google Cloud Firestore Database</p>
-            <p className="text-[11px] text-slate-500">All customer ledgers, invoices & inventory synchronized</p>
+            <p className="text-[11px] text-slate-400">All customer ledgers, invoices &amp; inventory synchronized</p>
           </div>
           <div className="p-4 rounded-xl bg-slate-800/50 border border-slate-700/50 space-y-1">
-            <span className="font-bold text-emerald-400 uppercase tracking-wider text-[10px] block">Disaster Recovery</span>
-            <p className="text-slate-300 font-medium">
-              {isOwner ? 'Available in Owner Super Admin -> Disaster Recovery' : 'Restricted to Showroom Owner'}
+            <span className="font-bold text-emerald-400 uppercase tracking-wider text-[10px] block">Last Backup Status</span>
+            <p className="text-slate-200 font-semibold">
+              {backups[0]
+                ? `${backups[0].status} • ${backups[0].format} (${backups[0].recordCount} records)`
+                : 'No backups recorded yet'}
             </p>
-            <p className="text-[11px] text-slate-500">Requires Owner re-authentication & SHA-256 verification</p>
+            <p className="text-[11px] text-slate-400 font-mono truncate">
+              {backups[0]
+                ? `${backups[0].createdAt?.slice(0, 19).replace('T', ' ')} • SHA-256 ${backups[0].checksum?.slice(0, 12)}...`
+                : isOwner
+                ? 'Run Excel/JSON backup above or restore in Super Admin'
+                : 'Restricted to Showroom Owner'}
+            </p>
           </div>
           <div className="p-4 rounded-xl bg-slate-800/50 border border-slate-700/50 space-y-1">
             <span className="font-bold text-purple-400 uppercase tracking-wider text-[10px] block">Backup Ledger</span>
             <p className="text-slate-300 font-medium">{backups.length} Recorded Snapshots</p>
-            <p className="text-[11px] text-slate-500">{logs.length} Immutable Audit Trail entries</p>
+            <p className="text-[11px] text-slate-400">{logs.length} Immutable Audit Trail entries</p>
           </div>
         </div>
       </div>

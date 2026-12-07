@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
-  browserLocalPersistence,
+  createUserWithEmailAndPassword,
   EmailAuthProvider,
   getRedirectResult,
   GoogleAuthProvider,
+  inMemoryPersistence,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
@@ -12,8 +13,8 @@ import {
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
+  updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
@@ -26,13 +27,16 @@ import {
   testConnection,
 } from '../services/firebase';
 import {
+  clearPresenceOnLogout,
+  startPresenceTracking,
+} from '../services/presence';
+import {
   buildFullOwnerPermissions,
   getDefaultPermissionsForRole,
   isOwnerEmail,
   ORG_ID,
   OWNER_EMAIL,
   requiresMandatorySuperAdmin2FA,
-  SECONDARY_ADMIN_EMAIL,
   type AdminLoginAudit,
   type ModulePermissionKey,
   type PermissionAction,
@@ -44,6 +48,7 @@ import type { User } from '../types/erp';
 import {
   applyCloudCollectionSnapshot,
   clearCloudSession,
+  logAuditAction,
   setCloudSessionUser,
   updateCloudSessionUser,
 } from '../services/storage';
@@ -53,6 +58,8 @@ import {
   persistUserSession,
   stripUndefined,
 } from '../services/firestoreSync';
+
+export const FIREBASE_AUTH_PERSISTENCE_MODE = 'inMemoryPersistence' as const;
 
 export type AuthStatus =
   | 'loading'
@@ -67,6 +74,64 @@ export interface MfaState {
   verifying: boolean;
   error: string | null;
   info: string | null;
+  cooldownSeconds: number;
+}
+
+export interface PasswordStrengthResult {
+  valid: boolean;
+  minLength: boolean;
+  hasUpper: boolean;
+  hasLower: boolean;
+  hasNumber: boolean;
+  hasSpecial: boolean;
+  score: number;
+  label: 'Weak' | 'Fair' | 'Strong';
+}
+
+export function evaluatePasswordStrength(password: string): PasswordStrengthResult {
+  const pwd = String(password || '');
+  const minLength = pwd.length >= 8;
+  const hasUpper = /[A-Z]/.test(pwd);
+  const hasLower = /[a-z]/.test(pwd);
+  const hasNumber = /[0-9]/.test(pwd);
+  const hasSpecial = /[^A-Za-z0-9]/.test(pwd);
+  const checks = [minLength, hasUpper, hasLower, hasNumber, hasSpecial];
+  const score = checks.filter(Boolean).length;
+  const valid = minLength && hasUpper && hasLower && hasNumber && hasSpecial;
+  const label: 'Weak' | 'Fair' | 'Strong' =
+    valid ? 'Strong' : score >= 3 ? 'Fair' : 'Weak';
+  return { valid, minLength, hasUpper, hasLower, hasNumber, hasSpecial, score, label };
+}
+
+export function validateRegistrationInput(input: {
+  fullName: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+}): { ok: boolean; error?: string } {
+  const cleanName = String(input.fullName || '').trim();
+  const cleanEmail = String(input.email || '').trim();
+  const password = String(input.password || '');
+  const confirmPassword = String(input.confirmPassword || '');
+
+  if (cleanName.length < 2 || cleanName.length > 80) {
+    return { ok: false, error: 'Full Name must be between 2 and 80 characters.' };
+  }
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { ok: false, error: 'Invalid Email: Please enter a valid email address.' };
+  }
+  const strength = evaluatePasswordStrength(password);
+  if (!strength.valid) {
+    return {
+      ok: false,
+      error:
+        'Weak Password: Password must be at least 8 characters and include uppercase, lowercase, number, and special character.',
+    };
+  }
+  if (password !== confirmPassword) {
+    return { ok: false, error: 'Passwords do not match. Confirm Password must match Password.' };
+  }
+  return { ok: true };
 }
 
 interface AuthContextValue {
@@ -76,11 +141,19 @@ interface AuthContextValue {
   isOwner: boolean;
   superAdmin2faRequired: boolean;
   superAdmin2faVerified: boolean;
+  ownerOtpAutoEnforced: boolean;
+  verificationCooldownSeconds: number;
   authError: string | null;
   mfaState: MfaState;
   connectionStatus: { online: boolean; message: string };
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (params: {
+    fullName: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+  }) => Promise<{ ok: boolean; message: string }>;
   requestPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   resendVerificationEmail: () => Promise<{ ok: boolean; message: string }>;
   refreshVerificationStatus: () => Promise<boolean>;
@@ -124,56 +197,22 @@ export async function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMes
 }
 
 const SESSION_ID_STORAGE_KEY = 'almadina_active_session_id';
-const PENDING_LOGIN_METHOD_STORAGE_KEY = 'almadina_pending_login_method';
 
-function setPendingLoginMethodStorage(method: 'Google' | 'Email/Password' | null) {
+function createSessionId(uid: string): string {
+  const id = `SESS-${uid.slice(0, 12)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   try {
     if (typeof sessionStorage !== 'undefined') {
-      if (method) {
-        sessionStorage.setItem(PENDING_LOGIN_METHOD_STORAGE_KEY, method);
-      } else {
-        sessionStorage.removeItem(PENDING_LOGIN_METHOD_STORAGE_KEY);
-      }
+      sessionStorage.setItem(SESSION_ID_STORAGE_KEY, id);
     }
   } catch {
     // Ignore sessionStorage restrictions
   }
-}
-
-function consumePendingLoginMethodStorage(): 'Google' | 'Email/Password' | null {
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      const val = sessionStorage.getItem(PENDING_LOGIN_METHOD_STORAGE_KEY);
-      sessionStorage.removeItem(PENDING_LOGIN_METHOD_STORAGE_KEY);
-      if (val === 'Google' || val === 'Email/Password') {
-        return val;
-      }
-    }
-  } catch {
-    // Ignore sessionStorage restrictions
-  }
-  return null;
-}
-
-function getOrCreateSessionId(uid: string): string {
-  const fallback = `SESS-${uid.slice(0, 12)}-${Date.now().toString(36)}`;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      const existing = sessionStorage.getItem(SESSION_ID_STORAGE_KEY);
-      if (existing && existing.startsWith(`SESS-${uid.slice(0, 12)}`)) {
-        return existing;
-      }
-      sessionStorage.setItem(SESSION_ID_STORAGE_KEY, fallback);
-    }
-  } catch {
-    // Ignore sessionStorage restrictions
-  }
-  return fallback;
+  return id;
 }
 
 export function mapFirebaseAuthError(
   err: unknown,
-  method: 'google' | 'email' | 'reset' = 'email'
+  method: 'google' | 'email' | 'reset' | 'signup' = 'email'
 ): string {
   const errorObj = err as { code?: string; message?: string } | null;
   const code = typeof errorObj?.code === 'string' ? errorObj.code : '';
@@ -205,12 +244,20 @@ export function mapFirebaseAuthError(
       return 'Google Sign-In Failed: An account already exists with this email using Email & Password. Sign in with Email & Password first or enable account linking in Firebase Console.';
     }
     if (code === 'auth/popup-blocked') {
-      return 'Google Sign-In Popup Blocked: Allow popups for this site and try again.';
+      return 'Google Sign-In Popup Blocked: Allow popups for this site and try again, or sign in with Email & Password.';
     }
     if (code === 'auth/internal-error') {
       return 'Google Sign-In Failed: Browser storage or popup was blocked. Allow cookies and popups for this site and retry.';
     }
     return `Google Sign-In Failed: ${msg || 'Unable to sign in with Google.'}`;
+  }
+
+  if (code === 'auth/email-already-in-use') {
+    return 'Email Already Registered: An account with this email already exists. Switch to Sign In or reset your password.';
+  }
+
+  if (code === 'auth/weak-password') {
+    return 'Weak Password: Password must be at least 8 characters and include uppercase, lowercase, number, and special character.';
   }
 
   if (code === 'auth/invalid-email') {
@@ -242,16 +289,16 @@ export function mapFirebaseAuthError(
   return msg || 'Authentication failed. Please try again.';
 }
 
-export function buildCanonicalOwnerProfile(fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'>): User {
+export function buildCanonicalOwnerProfile(
+  fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'>
+): User {
   const email = (fbUser.email || OWNER_EMAIL).trim().toLowerCase();
   const now = new Date().toISOString();
-  const defaultOwnerName =
-    email === SECONDARY_ADMIN_EMAIL ? 'Al-Madina Showroom Admin' : 'Muhammad Tariq Khan';
   return {
     id: fbUser.uid,
     uid: fbUser.uid,
     orgId: ORG_ID,
-    name: fbUser.displayName || defaultOwnerName,
+    name: fbUser.displayName || 'WR Electronics Official',
     email,
     role: 'Owner',
     phone: fbUser.phoneNumber || '',
@@ -274,9 +321,9 @@ export type ProfileResolutionResult =
 /**
  * Fail-closed RBAC resolution:
  * - Requires emailVerified === true.
- * - Only canonical OWNER_EMAIL may bootstrap a new Owner doc automatically.
+ * - Only canonical OWNER_EMAIL (wrelectronicsofficial@gmail.com) may bootstrap a new Owner doc automatically.
  * - Any non-owner without a provisioned Firestore `users/{uid}` profile is rejected.
- * - Suspended or inactive accounts are rejected.
+ * - Pending self-registered (`active: false`), inactive, or suspended accounts are rejected.
  */
 export function resolveAuthenticatedProfile(
   fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'>,
@@ -299,16 +346,21 @@ export function resolveAuthenticatedProfile(
         allowed: false,
         reason: existingDoc.suspended
           ? `Account Suspended: ${existingDoc.suspendedReason || 'Contact the Showroom Owner.'}`
+          : existingDoc.pendingApproval || existingDoc.customRoleName === 'Pending Approval'
+          ? 'Pending Approval: Your email is verified and your account is waiting for Showroom Owner activation.'
           : 'Account Inactive: Ask the Showroom Owner to activate your profile.',
-        securityEventType: 'SUSPENDED_OR_INACTIVE_LOGIN',
+        securityEventType: existingDoc.pendingApproval
+          ? 'PENDING_APPROVAL_LOGIN'
+          : 'SUSPENDED_OR_INACTIVE_LOGIN',
       };
     }
 
-    const effectivePermissions: PermissionsMatrix = isCanonicalOwner || existingDoc.role === 'Owner'
-      ? buildFullOwnerPermissions()
-      : existingDoc.permissions && Object.keys(existingDoc.permissions).length > 0
-      ? existingDoc.permissions
-      : getDefaultPermissionsForRole(existingDoc.role);
+    const effectivePermissions: PermissionsMatrix =
+      isCanonicalOwner || existingDoc.role === 'Owner'
+        ? buildFullOwnerPermissions()
+        : existingDoc.permissions && Object.keys(existingDoc.permissions).length > 0
+        ? existingDoc.permissions
+        : getDefaultPermissionsForRole(existingDoc.role);
 
     return {
       allowed: true,
@@ -351,7 +403,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     verifying: false,
     error: null,
     info: null,
+    cooldownSeconds: 0,
   });
+  const [verificationCooldownSeconds, setVerificationCooldownSeconds] = useState(0);
+  const [ownerOtpAutoEnforced, setOwnerOtpAutoEnforced] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<{ online: boolean; message: string }>({
     online: false,
     message: 'Checking Cloud Firestore connectivity...',
@@ -360,12 +415,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const cloudListenersUnsubRef = useRef<(() => void) | null>(null);
   const userDocUnsubRef = useRef<(() => void) | null>(null);
   const sessionDocUnsubRef = useRef<(() => void) | null>(null);
+  const presenceStopRef = useRef<(() => void) | null>(null);
   const pendingMfaRef = useRef<{ fbUser: FirebaseUser; profile: User } | null>(null);
   const activeSessionVersionRef = useRef<number>(1);
+  const activeSessionIdRef = useRef<string | null>(null);
   const mfaVerifiedForUidRef = useRef<string | null>(null);
   const pendingLoginMethodRef = useRef<'Google' | 'Email/Password' | null>(null);
+  const registeringUidRef = useRef<string | null>(null);
   const auditedSessionUidRef = useRef<string | null>(null);
   const [superAdmin2faVerified, setSuperAdmin2faVerified] = useState(false);
+
+  // Countdown timers for 60s OTP resend & email verification resend cooldowns
+  useEffect(() => {
+    if (mfaState.cooldownSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setMfaState(prev => ({
+        ...prev,
+        cooldownSeconds: Math.max(0, prev.cooldownSeconds - 1),
+      }));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [mfaState.cooldownSeconds > 0]);
+
+  useEffect(() => {
+    if (verificationCooldownSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setVerificationCooldownSeconds(prev => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [verificationCooldownSeconds > 0]);
 
   const cleanupSubscriptions = () => {
     cloudListenersUnsubRef.current?.();
@@ -374,6 +452,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     userDocUnsubRef.current = null;
     sessionDocUnsubRef.current?.();
     sessionDocUnsubRef.current = null;
+    presenceStopRef.current?.();
+    presenceStopRef.current = null;
   };
 
   const notifyOwnerSecurityEvent = async (payload: {
@@ -462,7 +542,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       id: fbUser.uid,
       uid: fbUser.uid,
       orgId: ORG_ID,
-      name: ownerProfile.name || fbUser.displayName || 'Showroom Owner Admin',
+      name: ownerProfile.name || fbUser.displayName || 'WR Electronics Official',
       email: canonicalEmail,
       role: 'Owner' as const,
       customRoleName: ownerProfile.customRoleName,
@@ -492,11 +572,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             { merge: true }
           ),
-          setDoc(
-            doc(db, 'users', fbUser.uid),
-            cleanOwnerUser,
-            { merge: true }
-          ),
+          setDoc(doc(db, 'users', fbUser.uid), cleanOwnerUser, { merge: true }),
           setDoc(
             doc(db, 'users_public', fbUser.uid),
             {
@@ -512,18 +588,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         8000,
         'Owner bootstrap sync timed out.'
       );
+      // Also trigger optional backend Admin SDK Owner custom claims bootstrap silently
+      void authorizedApiFetch('/api/admin/bootstrap-owner', { method: 'POST' }).catch(() => {});
     } catch (err) {
       console.warn('Owner Firestore bootstrap warning:', err);
     }
   };
 
   const forceRevokedSignOut = async (message: string) => {
+    await clearPresenceOnLogout().catch(() => {});
     cleanupSubscriptions();
     pendingMfaRef.current = null;
     mfaVerifiedForUidRef.current = null;
     pendingLoginMethodRef.current = null;
-    setPendingLoginMethodStorage(null);
     auditedSessionUidRef.current = null;
+    activeSessionIdRef.current = null;
     setSuperAdmin2faVerified(false);
     clearCloudSession();
     setFirebaseUser(null);
@@ -560,8 +639,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setStaffUser(hydratedUser);
     setCloudSessionUser(hydratedUser);
 
+    // Start live Firebase RTDB presence tracking across tabs/devices
+    presenceStopRef.current?.();
+    presenceStopRef.current = startPresenceTracking({
+      uid: fbUser.uid,
+      email: hydratedUser.email,
+      displayName: hydratedUser.name,
+    });
+
     if (db) {
-      const sessionId = getOrCreateSessionId(fbUser.uid);
+      const sessionId = createSessionId(fbUser.uid);
+      activeSessionIdRef.current = sessionId;
       const sessionDoc: UserSession = {
         id: sessionId,
         orgId: ORG_ID,
@@ -607,7 +695,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const newVersion = Number(updated.sessionVersion || 1);
           if (newVersion > activeSessionVersionRef.current) {
-            forceRevokedSignOut('Session Revoked: Permissions or sessions were reset by the Showroom Owner. Please sign in again.');
+            forceRevokedSignOut(
+              'Session Revoked: Permissions or sessions were reset by the Showroom Owner. Please sign in again.'
+            );
             return;
           }
 
@@ -642,51 +732,59 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     );
 
-    if (isOwnerAccount) {
-      const interactiveMethod = pendingLoginMethodRef.current || consumePendingLoginMethodStorage();
-      pendingLoginMethodRef.current = null;
-      if (interactiveMethod || auditedSessionUidRef.current !== fbUser.uid) {
-        auditedSessionUidRef.current = fbUser.uid;
-        void recordAdminLoginAudit(
-          interactiveMethod
-            ? {
-                eventType: 'ADMIN_LOGIN_SUCCESS',
-                authMethod: interactiveMethod,
-                status: 'Success',
-                details: `Admin ${hydratedUser.email} signed in via ${interactiveMethod}.`,
-              }
-            : {
-                eventType: 'ADMIN_SESSION_RESUME',
-                authMethod: 'Session Restore',
-                status: 'Success',
-                details: `Admin ${hydratedUser.email} resumed an active authenticated session.`,
-              },
-          {
-            uid: fbUser.uid,
-            email: hydratedUser.email,
-            name: hydratedUser.name,
-            role: hydratedUser.role,
-          }
-        );
-      }
+    const interactiveMethod = pendingLoginMethodRef.current || 'Email/Password';
+    pendingLoginMethodRef.current = null;
+    if (isOwnerAccount && auditedSessionUidRef.current !== fbUser.uid) {
+      auditedSessionUidRef.current = fbUser.uid;
+      void recordAdminLoginAudit(
+        {
+          eventType: 'ADMIN_LOGIN_SUCCESS',
+          authMethod: interactiveMethod,
+          status: 'Success',
+          details: `Admin ${hydratedUser.email} signed in via ${interactiveMethod}.`,
+        },
+        {
+          uid: fbUser.uid,
+          email: hydratedUser.email,
+          name: hydratedUser.name,
+          role: hydratedUser.role,
+        }
+      );
+    } else if (!isOwnerAccount && auditedSessionUidRef.current !== fbUser.uid) {
+      auditedSessionUidRef.current = fbUser.uid;
+      void authorizedApiFetch('/api/audit/auth-event', {
+        method: 'POST',
+        body: JSON.stringify({
+          eventType: 'STAFF_LOGIN_SUCCESS',
+          authMethod: interactiveMethod,
+          details: `Staff ${hydratedUser.email} (${hydratedUser.role}) signed in via ${interactiveMethod}.`,
+        }),
+      }).catch(() => {});
     }
 
     setStatus('authenticated');
   };
 
   const triggerMfaChallenge = async () => {
-    setMfaState({ sending: true, sent: false, verifying: false, error: null, info: null });
+    setMfaState(prev => ({
+      ...prev,
+      sending: true,
+      error: null,
+      info: null,
+    }));
     try {
       const res = await authorizedApiFetch('/api/mfa/request', { method: 'POST' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setMfaState({
+        const retrySec = Number(data.retryAfterSeconds || 0);
+        setMfaState(prev => ({
           sending: false,
-          sent: false,
+          sent: prev.sent,
           verifying: false,
           error: data.error || `Could not send verification code (HTTP ${res.status}).`,
           info: null,
-        });
+          cooldownSeconds: retrySec > 0 ? retrySec : prev.cooldownSeconds,
+        }));
         return;
       }
       setMfaState({
@@ -695,15 +793,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         verifying: false,
         error: null,
         info: 'A 6-digit verification code has been sent to your registered email (valid 5 minutes).',
+        cooldownSeconds: Number(data.resendCooldownSeconds || 60),
       });
     } catch (err: any) {
-      setMfaState({
+      setMfaState(prev => ({
         sending: false,
-        sent: false,
+        sent: prev.sent,
         verifying: false,
         error: err?.message || 'Unable to contact MFA verification server.',
         info: null,
-      });
+        cooldownSeconds: prev.cooldownSeconds,
+      }));
     }
   };
 
@@ -726,8 +826,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         if (snap.exists()) {
           existingProfile = snap.data() as User;
-        } else if (!isCanonicalOwner && normalizedEmail) {
-          // Check Owner-issued staff invite so Google Sign-In works even on static GitHub Pages without server.ts
+        }
+        // Check Owner-issued staff invite if unprovisioned OR if self-registered pending user later received an invite
+        if (
+          !isCanonicalOwner &&
+          normalizedEmail &&
+          (!existingProfile || (existingProfile.pendingApproval && !existingProfile.active))
+        ) {
           const inviteSnap = await withTimeout(
             getDoc(doc(db, 'staffInvites', normalizedEmail)),
             6000,
@@ -741,26 +846,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 id: fbUser.uid,
                 uid: fbUser.uid,
                 orgId: ORG_ID,
-                name: invite.name || fbUser.displayName || normalizedEmail.split('@')[0],
+                name: invite.name || existingProfile?.name || fbUser.displayName || normalizedEmail.split('@')[0],
                 email: normalizedEmail,
                 role: invite.role,
                 customRoleName: invite.customRoleName,
-                phone: invite.phone || fbUser.phoneNumber || '',
+                phone: invite.phone || existingProfile?.phone || fbUser.phoneNumber || '',
                 active: true,
                 suspended: false,
                 emailVerified: true,
                 mfaEnabled: Boolean(invite.mfaEnabled),
-                sessionVersion: 1,
+                pendingApproval: false,
+                sessionVersion: existingProfile?.sessionVersion || 1,
                 permissions:
                   invite.permissions && Object.keys(invite.permissions).length > 0
                     ? invite.permissions
                     : getDefaultPermissionsForRole(invite.role),
                 lastLogin: now,
-                createdAt: invite.createdAt || now,
+                createdAt: existingProfile?.createdAt || invite.createdAt || now,
                 updatedAt: now,
               });
               await withTimeout(
-                setDoc(doc(db, 'users', fbUser.uid), newStaffDoc),
+                setDoc(doc(db, 'users', fbUser.uid), newStaffDoc, { merge: true }),
                 6000,
                 'Staff profile activation timed out.'
               );
@@ -782,6 +888,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const resolution = resolveAuthenticatedProfile(fbUser, existingProfile);
     if (!resolution.allowed) {
+      if (isCanonicalOwner) {
+        void recordAdminLoginAudit({
+          eventType: 'ADMIN_LOGIN_BLOCKED',
+          authMethod: pendingLoginMethodRef.current || 'Email/Password',
+          status: 'Blocked',
+          details: resolution.reason,
+        });
+      }
       void notifyOwnerSecurityEvent({
         type: resolution.securityEventType,
         severity: 'WARNING',
@@ -793,11 +907,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (resolution.needsOwnerBootstrap) {
-      // Run owner doc bootstrap non-blockingly so slow/offline Firestore never locks the loading screen.
       void ensureOwnerBootstrapDocs(fbUser, resolution.profile);
     }
 
-    if (resolution.profile.mfaEnabled && mfaVerifiedForUidRef.current !== fbUser.uid) {
+    // For canonical Owner: enforce login Email OTP whenever explicitly enabled on profile OR whenever live SMTP server is active.
+    let requireLoginMfa = Boolean(resolution.profile.mfaEnabled);
+    if (isCanonicalOwner) {
+      let smtpReadyOnBackend = false;
+      try {
+        const healthRes = await withTimeout(
+          authorizedApiFetch('/api/health'),
+          2500,
+          'Health check timed out'
+        );
+        if (healthRes.ok) {
+          const healthJson = await healthRes.json().catch(() => ({}));
+          smtpReadyOnBackend = Boolean(healthJson?.smtpConfigured);
+        }
+      } catch {
+        smtpReadyOnBackend = false;
+      }
+      setOwnerOtpAutoEnforced(smtpReadyOnBackend || requireLoginMfa);
+      if (smtpReadyOnBackend) {
+        requireLoginMfa = true;
+      }
+    }
+
+    if (requireLoginMfa && mfaVerifiedForUidRef.current !== fbUser.uid) {
       pendingMfaRef.current = { fbUser, profile: resolution.profile };
       setFirebaseUser(fbUser);
       setStatus('mfa_required');
@@ -833,14 +969,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         online: false,
         message: 'Authentication startup timed out. Ready for manual sign-in.',
       });
-      setAuthError(
-        'Sign-in initialization took longer than expected (network or browser storage blocked). Please sign in below or reload.'
-      );
+      setAuthError(null);
       setStatus('unauthenticated');
-    }, 8000);
+    }, 6000);
 
-    setPersistence(auth, browserLocalPersistence).catch(err => {
-      console.warn('Could not set browserLocalPersistence:', err);
+    // Strictly enforce inMemoryPersistence so reloads/new tabs NEVER auto-login
+    setPersistence(auth, inMemoryPersistence).catch(err => {
+      console.warn('Could not set inMemoryPersistence:', err);
     });
 
     getRedirectResult(auth).catch(err => {
@@ -864,6 +999,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!fbUser) {
             mfaVerifiedForUidRef.current = null;
             auditedSessionUidRef.current = null;
+            activeSessionIdRef.current = null;
             setSuperAdmin2faVerified(false);
             setFirebaseUser(null);
             setStaffUser(null);
@@ -873,6 +1009,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               message: 'Firebase SDK ready (sign in to connect to Cloud Firestore).',
             });
             setStatus('unauthenticated');
+            return;
+          }
+
+          // While registerWithEmail is finishing updateProfile + pending Firestore write + sendEmailVerification, wait for it
+          if (registeringUidRef.current === fbUser.uid) {
             return;
           }
 
@@ -924,31 +1065,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setAuthError(null);
     pendingLoginMethodRef.current = 'Google';
-    setPendingLoginMethodStorage('Google');
-    await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    await setPersistence(auth, inMemoryPersistence).catch(() => {});
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
       await signInWithPopup(auth, provider);
     } catch (err: unknown) {
-      const code = (err as { code?: string } | null)?.code;
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        try {
-          await signInWithRedirect(auth, provider);
-          return;
-        } catch (redirectErr) {
-          pendingLoginMethodRef.current = null;
-          setPendingLoginMethodStorage(null);
-          const formatted = mapFirebaseAuthError(redirectErr, 'google');
-          setAuthError(formatted);
-          throw new Error(formatted);
-        }
-      }
       pendingLoginMethodRef.current = null;
-      setPendingLoginMethodStorage(null);
       const formatted = mapFirebaseAuthError(err, 'google');
       setAuthError(formatted);
       throw new Error(formatted);
@@ -975,16 +1098,103 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setAuthError(null);
     pendingLoginMethodRef.current = 'Email/Password';
-    setPendingLoginMethodStorage('Email/Password');
-    await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    await setPersistence(auth, inMemoryPersistence).catch(() => {});
     try {
       await signInWithEmailAndPassword(auth, cleanEmail, password);
     } catch (err: unknown) {
       pendingLoginMethodRef.current = null;
-      setPendingLoginMethodStorage(null);
       const formatted = mapFirebaseAuthError(err, 'email');
       setAuthError(formatted);
       throw new Error(formatted);
+    }
+  };
+
+  const registerWithEmail = async (params: {
+    fullName: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!auth || !isFirebaseConfigured()) {
+      const msg = mapFirebaseAuthError({ code: 'auth/configuration-missing' }, 'signup');
+      setAuthError(msg);
+      return { ok: false, message: msg };
+    }
+
+    const validation = validateRegistrationInput(params);
+    if (!validation.ok) {
+      return { ok: false, message: validation.error || 'Invalid registration details.' };
+    }
+
+    const cleanName = params.fullName.trim();
+    const cleanEmail = params.email.trim().toLowerCase();
+    setAuthError(null);
+
+    try {
+      await setPersistence(auth, inMemoryPersistence).catch(() => {});
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+      registeringUidRef.current = cred.user.uid;
+
+      try {
+        await updateProfile(cred.user, { displayName: cleanName });
+        await sendEmailVerification(cred.user);
+        setVerificationCooldownSeconds(60);
+
+        // Save least-privilege pending profile (active: false, empty permissions)
+        if (db && !isOwnerEmail(cleanEmail)) {
+          const now = new Date().toISOString();
+          const pendingDoc = stripUndefined({
+            id: cred.user.uid,
+            uid: cred.user.uid,
+            orgId: ORG_ID,
+            name: cleanName,
+            email: cleanEmail,
+            role: 'Custom' as const,
+            customRoleName: 'Pending Approval',
+            phone: '',
+            active: false,
+            suspended: false,
+            emailVerified: false,
+            mfaEnabled: false,
+            pendingApproval: true,
+            sessionVersion: 1,
+            permissions: {},
+            lastLogin: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+          await Promise.allSettled([
+            setDoc(doc(db, 'users', cred.user.uid), pendingDoc),
+            setDoc(doc(db, 'users_public', cred.user.uid), {
+              uid: cred.user.uid,
+              orgId: ORG_ID,
+              name: cleanName,
+              role: 'Custom',
+              active: false,
+            }),
+          ]);
+        }
+
+        void notifyOwnerSecurityEvent({
+          type: 'USER_REGISTERED_PENDING',
+          severity: 'INFO',
+          title: `New Account Registration: ${cleanEmail}`,
+          details: `${cleanName} (${cleanEmail}) registered and was sent an email verification link (awaiting Owner approval).`,
+        });
+
+        setFirebaseUser(cred.user);
+        setStatus('verification_required');
+        return {
+          ok: true,
+          message: `Account created! Verification email sent to ${cleanEmail}. Verify your email and wait for Owner activation.`,
+        };
+      } finally {
+        registeringUidRef.current = null;
+      }
+    } catch (err: unknown) {
+      registeringUidRef.current = null;
+      const formatted = mapFirebaseAuthError(err, 'signup');
+      return { ok: false, message: formatted };
     }
   };
 
@@ -1004,9 +1214,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       await sendPasswordResetEmail(auth, cleanEmail);
+      void authorizedApiFetch('/api/audit/password-reset', {
+        method: 'POST',
+        body: JSON.stringify({ email: cleanEmail.toLowerCase() }),
+      }).catch(() => {});
       return {
         ok: true,
-        message: `Password reset email sent to ${cleanEmail}. Check your inbox.`,
+        message: `Password reset email sent to ${cleanEmail}. Check your inbox and spam folder.`,
       };
     } catch (err: unknown) {
       return { ok: false, message: mapFirebaseAuthError(err, 'reset') };
@@ -1018,9 +1232,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user) {
       return { ok: false, message: 'No active user session found.' };
     }
+    if (verificationCooldownSeconds > 0) {
+      return {
+        ok: false,
+        message: `Please wait ${verificationCooldownSeconds}s before resending verification email.`,
+      };
+    }
     try {
       await sendEmailVerification(user);
-      return { ok: true, message: `Verification email sent to ${user.email}. Check your inbox and spam folder.` };
+      setVerificationCooldownSeconds(60);
+      return {
+        ok: true,
+        message: `Verification email sent to ${user.email}. Check your inbox and spam folder.`,
+      };
     } catch (err: any) {
       return { ok: false, message: err?.message || 'Failed to send verification email.' };
     }
@@ -1038,6 +1262,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const requestMfaOtp = async () => {
+    if (mfaState.cooldownSeconds > 0) {
+      setMfaState(prev => ({
+        ...prev,
+        error: `Please wait ${prev.cooldownSeconds}s before requesting another OTP code.`,
+      }));
+      return;
+    }
     await triggerMfaChallenge();
   };
 
@@ -1061,7 +1292,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       mfaVerifiedForUidRef.current = pending.fbUser.uid;
       pendingMfaRef.current = null;
-      setMfaState({ sending: false, sent: false, verifying: false, error: null, info: null });
+      setMfaState({
+        sending: false,
+        sent: false,
+        verifying: false,
+        error: null,
+        info: null,
+        cooldownSeconds: 0,
+      });
       activateAuthenticatedSession(pending.fbUser, pending.profile);
       return true;
     } catch (err: any) {
@@ -1099,7 +1337,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         return { ok: false, error: errMsg };
       }
-      setMfaState({ sending: false, sent: false, verifying: false, error: null, info: null });
+      setMfaState({
+        sending: false,
+        sent: false,
+        verifying: false,
+        error: null,
+        info: null,
+        cooldownSeconds: 0,
+      });
       setSuperAdmin2faVerified(true);
       if (!data.auditPersisted) {
         await recordAdminLoginAudit({
@@ -1139,7 +1384,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         await reauthenticateWithPopup(auth.currentUser, provider);
       }
-      setMfaState({ sending: false, sent: false, verifying: false, error: null, info: null });
+      setMfaState({
+        sending: false,
+        sent: false,
+        verifying: false,
+        error: null,
+        info: null,
+        cooldownSeconds: 0,
+      });
       setSuperAdmin2faVerified(true);
       await recordAdminLoginAudit({
         eventType: 'ADMIN_2FA_PASSED',
@@ -1166,7 +1418,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const lockSuperAdmin2fa = () => {
     setSuperAdmin2faVerified(false);
-    setMfaState({ sending: false, sent: false, verifying: false, error: null, info: null });
+    setMfaState(prev => ({
+      ...prev,
+      sending: false,
+      sent: false,
+      verifying: false,
+      error: null,
+      info: null,
+    }));
   };
 
   const reauthenticateOwner = async (): Promise<boolean> => {
@@ -1188,15 +1447,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    const activeFbUser = auth?.currentUser;
+    const activeStaff = staffUser;
+    const activeSid = activeSessionIdRef.current;
+
+    if (activeFbUser && activeStaff) {
+      if (isOwnerEmail(activeFbUser.email) || activeStaff.role === 'Owner') {
+        await recordAdminLoginAudit({
+          eventType: 'ADMIN_LOGOUT',
+          authMethod: 'Logout',
+          status: 'Success',
+          details: `Admin ${activeStaff.email} signed out explicitly.`,
+        }).catch(() => {});
+      } else {
+        logAuditAction('Authentication', 'User Sign Out', `${activeStaff.email} signed out.`);
+      }
+      void authorizedApiFetch('/api/audit/auth-event', {
+        method: 'POST',
+        body: JSON.stringify({
+          eventType: 'USER_LOGOUT',
+          authMethod: 'Logout',
+          details: `User ${activeStaff.email} signed out explicitly.`,
+        }),
+      }).catch(() => {});
+      if (db && activeSid) {
+        await setDoc(
+          doc(db, 'sessions', activeSid),
+          { revoked: true, lastActiveAt: new Date().toISOString() },
+          { merge: true }
+        ).catch(() => {});
+      }
+      await clearPresenceOnLogout().catch(() => {});
+    }
+
     cleanupSubscriptions();
     pendingMfaRef.current = null;
     mfaVerifiedForUidRef.current = null;
     pendingLoginMethodRef.current = null;
-    setPendingLoginMethodStorage(null);
     auditedSessionUidRef.current = null;
+    activeSessionIdRef.current = null;
     setSuperAdmin2faVerified(false);
     setAuthError(null);
-    setMfaState({ sending: false, sent: false, verifying: false, error: null, info: null });
+    setMfaState({
+      sending: false,
+      sent: false,
+      verifying: false,
+      error: null,
+      info: null,
+      cooldownSeconds: 0,
+    });
+    setVerificationCooldownSeconds(0);
     clearCloudSession();
     setFirebaseUser(null);
     setStaffUser(null);
@@ -1207,8 +1507,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const isOwner = Boolean(
-    staffUser &&
-      (staffUser.role === 'Owner' || isOwnerEmail(firebaseUser?.email))
+    staffUser && (staffUser.role === 'Owner' || isOwnerEmail(firebaseUser?.email))
   );
   const superAdmin2faRequired = Boolean(
     isOwner && requiresMandatorySuperAdmin2FA(staffUser?.email || firebaseUser?.email)
@@ -1230,11 +1529,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isOwner,
         superAdmin2faRequired,
         superAdmin2faVerified,
+        ownerOtpAutoEnforced,
+        verificationCooldownSeconds,
         authError,
         mfaState,
         connectionStatus,
         signInWithGoogle,
         signInWithEmail,
+        registerWithEmail,
         requestPasswordReset,
         resendVerificationEmail,
         refreshVerificationStatus,

@@ -302,6 +302,7 @@ export async function updateStaffMemberDoc(user: User): Promise<void> {
     suspendedReason: user.suspendedReason,
     emailVerified: user.emailVerified,
     mfaEnabled: user.mfaEnabled,
+    pendingApproval: Boolean(user.pendingApproval),
     sessionVersion: normalizedSessionVersion,
     permissions: user.permissions || {},
     lastLogin: user.lastLogin,

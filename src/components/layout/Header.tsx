@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import {
   getSettings, getProducts,
-  getInstallmentAccounts, getVisitors
+  getInstallmentAccounts, getVisitors, getLastCloudSyncError
 } from '../../services/storage';
 import { InventoryAlertNotification } from './InventoryAlertNotification';
 import { getCloudPersistenceStatus } from '../../services/firebase';
@@ -57,6 +57,7 @@ export const Header: React.FC<HeaderProps> = ({
   const displayRole = staffUser?.customRoleName || staffUser?.role || 'Staff';
 
   const cloudStatus = getCloudPersistenceStatus();
+  const syncError = getLastCloudSyncError();
 
   return (
     <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-slate-200 bg-white/95 px-4 sm:px-6 backdrop-blur-md no-print [font-family:Georgia] italic">
@@ -80,11 +81,17 @@ export const Header: React.FC<HeaderProps> = ({
 
             {cloudStatus.isConfigured && (
               <span
-                className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200"
-                title={connectionStatus.message || cloudStatus.details}
+                className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                  syncError
+                    ? 'bg-rose-50 text-rose-800 border-rose-300'
+                    : connectionStatus.online
+                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}
+                title={syncError || connectionStatus.message || cloudStatus.details}
               >
-                <Cloud className="h-3 w-3 text-blue-600" />
-                <span>{connectionStatus.online ? 'Firestore Synced' : 'Firestore Ready'}</span>
+                <Cloud className={`h-3 w-3 ${syncError ? 'text-rose-600' : connectionStatus.online ? 'text-blue-600' : 'text-amber-600'}`} />
+                <span>{syncError ? 'Sync Error' : connectionStatus.online ? 'Synced' : 'Pending Sync'}</span>
               </span>
             )}
           </div>

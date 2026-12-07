@@ -79,6 +79,28 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         })),
         damagedTotalUnits: products.reduce((sum, p) => sum + (p.damagedQuantity || 0), 0),
       };
+      context.catalog = products.slice(0, 30).map(p => ({
+        name: p.name,
+        brand: p.brand,
+        category: p.category,
+        modelNumber: p.modelNumber,
+        sku: p.sku,
+        stockQuantity: p.stockQuantity,
+        retailPrice: p.retailPrice,
+      }));
+    }
+
+    if (can('pos', 'VIEW') || can('reports', 'VIEW')) {
+      const sales = getSales();
+      context.recentSales = sales.slice(0, 15).map(s => ({
+        invoiceNumber: s.invoiceNumber,
+        date: s.date,
+        customerName: s.customerName,
+        saleType: s.saleType,
+        grandTotal: s.grandTotal,
+        paidAmount: s.paidAmount,
+        remainingBalance: s.remainingBalance,
+      }));
     }
 
     if (can('installments', 'VIEW')) {
@@ -90,7 +112,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         activeAccounts: accounts.filter(a => a.status === 'Active').length,
         overdueCount: overdue.length,
         totalPortfolioRemaining: accounts.reduce((sum, a) => sum + a.remainingBalance, 0),
-        overdueSample: overdue.slice(0, 8).map(a => ({
+        overdueSample: overdue.slice(0, 10).map(a => ({
+          accountNumber: a.accountNumber,
           customerName: a.customerName,
           productName: a.productName,
           remainingBalance: a.remainingBalance,
@@ -131,8 +154,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         topReceivables: [...customers]
           .filter(c => c.currentBalance > 0)
           .sort((a, b) => b.currentBalance - a.currentBalance)
-          .slice(0, 5)
-          .map(c => ({ name: c.name, balance: c.currentBalance })),
+          .slice(0, 8)
+          .map(c => ({ name: c.name, phone: c.phone, balance: c.currentBalance })),
       };
     }
 
@@ -141,6 +164,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       context.suppliers = {
         totalSuppliers: suppliers.length,
         totalPayableBalance: suppliers.reduce((sum, s) => sum + s.currentBalance, 0),
+        topPayables: [...suppliers]
+          .filter(s => s.currentBalance > 0)
+          .sort((a, b) => b.currentBalance - a.currentBalance)
+          .slice(0, 8)
+          .map(s => ({ companyName: s.companyName, balance: s.currentBalance })),
       };
     }
 

@@ -1,0 +1,33 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "presence": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'wrelectronicsofficial@gmail.com' || auth.token.isOwner == true)",
+      "$uid": {
+        ".read": "auth != null && auth.token.email_verified == true && (auth.uid == $uid || auth.token.email == 'wrelectronicsofficial@gmail.com' || auth.token.isOwner == true)",
+        "connections": {
+          "$connId": {
+            ".write": "auth != null && auth.token.email_verified == true && auth.uid == $uid",
+            ".validate": "newData.val() == null || (newData.hasChildren(['connectedAt']) && newData.child('connectedAt').isNumber())"
+          }
+        },
+        "lastOnline": {
+          ".write": "auth != null && auth.token.email_verified == true && auth.uid == $uid",
+          ".validate": "newData.isNumber()"
+        },
+        "email": {
+          ".write": "auth != null && auth.token.email_verified == true && auth.uid == $uid",
+          ".validate": "newData.isString() && newData.val().length <= 160"
+        },
+        "displayName": {
+          ".write": "auth != null && auth.token.email_verified == true && auth.uid == $uid",
+          ".validate": "newData.isString() && newData.val().length <= 160"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

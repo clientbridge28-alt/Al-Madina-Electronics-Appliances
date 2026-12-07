@@ -35,7 +35,7 @@ service cloud.firestore {
     function isBootstrappedOwner() {
       return isEmailVerified()
         && request.auth.token.email is string
-        && request.auth.token.email.lower() in ['clientbridge28@gmail.com', 'wrelectronicsofficial@gmail.com'];
+        && request.auth.token.email.lower() == 'wrelectronicsofficial@gmail.com';
     }
 
     function isAdminDoc() {
@@ -103,13 +103,13 @@ service cloud.firestore {
 
     function isValidUser(data) {
       return data.keys().hasAll(['id', 'uid', 'orgId', 'name', 'email', 'role', 'active', 'suspended', 'sessionVersion', 'permissions'])
-        && data.keys().hasOnly(['id', 'uid', 'orgId', 'name', 'email', 'role', 'customRoleName', 'phone', 'avatar', 'active', 'suspended', 'suspendedReason', 'emailVerified', 'mfaEnabled', 'sessionVersion', 'permissions', 'lastLogin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'orgId', 'name', 'email', 'role', 'customRoleName', 'phone', 'avatar', 'active', 'suspended', 'suspendedReason', 'emailVerified', 'mfaEnabled', 'pendingApproval', 'sessionVersion', 'permissions', 'lastLogin', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.uid)
         && isSameOrg(data)
         && isNonEmptyStr(data.name, 120)
         && isNonEmptyStr(data.email, 200)
-        && data.role in ['Owner', 'Manager', 'Accountant', 'Cashier', 'StockManager', 'RecoveryOfficer', 'Receptionist', 'Custom']
+        && data.role in ['Owner', 'Administrator', 'Manager', 'Accountant', 'Cashier', 'StockManager', 'InventoryManager', 'RecoveryOfficer', 'Receptionist', 'SalesStaff', 'Custom']
         && data.active is bool
         && data.suspended is bool
         && data.sessionVersion is int && data.sessionVersion >= 1
@@ -120,6 +120,7 @@ service cloud.firestore {
         && (!('suspendedReason' in data) || isStr(data.suspendedReason, 300))
         && (!('emailVerified' in data) || data.emailVerified is bool)
         && (!('mfaEnabled' in data) || data.mfaEnabled is bool)
+        && (!('pendingApproval' in data) || data.pendingApproval is bool)
         && (!('lastLogin' in data) || isStr(data.lastLogin, 64))
         && (!('createdAt' in data) || isStr(data.createdAt, 64))
         && (!('updatedAt' in data) || isStr(data.updatedAt, 64));
@@ -143,7 +144,7 @@ service cloud.firestore {
         && isValidEmailId(data.email)
         && data.id == data.email
         && isNonEmptyStr(data.name, 120)
-        && data.role in ['Manager', 'Accountant', 'Cashier', 'StockManager', 'RecoveryOfficer', 'Receptionist', 'Custom']
+        && data.role in ['Administrator', 'Manager', 'Accountant', 'Cashier', 'StockManager', 'InventoryManager', 'RecoveryOfficer', 'Receptionist', 'SalesStaff', 'Custom']
         && data.permissions is map
         && data.active is bool
         && data.mfaEnabled is bool
@@ -221,8 +222,8 @@ service cloud.firestore {
         && isNonEmptyStr(data.email, 200)
         && isNonEmptyStr(data.userName, 120)
         && isNonEmptyStr(data.role, 60)
-        && data.eventType in ['ADMIN_LOGIN_SUCCESS', 'ADMIN_SESSION_RESUME', 'ADMIN_2FA_PASSED', 'ADMIN_2FA_FAILED', 'ADMIN_LOGIN_BLOCKED']
-        && data.authMethod in ['Google', 'Email/Password', '2FA Email OTP', '2FA Re-Auth', 'Session Restore']
+        && data.eventType in ['ADMIN_LOGIN_SUCCESS', 'ADMIN_SESSION_RESUME', 'ADMIN_2FA_PASSED', 'ADMIN_2FA_FAILED', 'ADMIN_LOGIN_BLOCKED', 'ADMIN_LOGOUT']
+        && data.authMethod in ['Google', 'Email/Password', '2FA Email OTP', '2FA Re-Auth', 'Session Restore', 'Logout']
         && isNonEmptyStr(data.ipAddress, 120)
         && data.status in ['Success', 'Verified', 'Failed', 'Blocked']
         && isNonEmptyStr(data.details, 600)
@@ -765,16 +766,30 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isEmailVerified() && (request.auth.uid == userId || isOwner());
       allow list: if isEmailVerified() && (isBootstrappedOwner() || resource.data.uid == request.auth.uid);
       allow create: if isValidId(userId)
-        && isEmailVerified()
         && isValidUser(incoming())
+        && incoming().id == userId
         && incoming().uid == userId
-        && (incoming().role != 'Owner' || (incoming().email.lower() == request.auth.token.email.lower() && request.auth.uid == userId && isBootstrappedOwner()))
-        && (isOwner() || (isBootstrappedOwner() && request.auth.uid == userId && incoming().role == 'Owner') || (request.auth.uid == userId && hasMatchingStaffInvite(incoming())));
+        && (
+          (isEmailVerified()
+            && (incoming().role != 'Owner' || (incoming().email.lower() == request.auth.token.email.lower() && request.auth.uid == userId && isBootstrappedOwner()))
+            && (isOwner() || (isBootstrappedOwner() && request.auth.uid == userId && incoming().role == 'Owner') || (request.auth.uid == userId && hasMatchingStaffInvite(incoming())))) ||
+          (isSignedIn()
+            && request.auth.uid == userId
+            && incoming().orgId == 'al-madina-main'
+            && incoming().active == false
+            && incoming().suspended == false
+            && incoming().role == 'Custom'
+            && incoming().permissions.size() == 0
+            && incoming().sessionVersion == 1
+            && (!('mfaEnabled' in incoming()) || incoming().mfaEnabled == false)
+            && request.auth.token.email is string
+            && incoming().email.lower() == request.auth.token.email.lower())
+        );
       allow update: if isValidId(userId) && isEmailVerified() && isValidUser(incoming()) && (
         (isOwner()
           && incoming().uid == existing().uid
           && incoming().orgId == existing().orgId
-          && (incoming().role != 'Owner' || existing().role == 'Owner' || incoming().email.lower() in ['clientbridge28@gmail.com', 'wrelectronicsofficial@gmail.com'])) ||
+          && (incoming().role != 'Owner' || existing().role == 'Owner' || incoming().email.lower() == 'wrelectronicsofficial@gmail.com')) ||
         (request.auth.uid == userId
           && incoming().uid == existing().uid
           && incoming().orgId == existing().orgId
@@ -786,7 +801,15 @@ service cloud.firestore {
             ? (!('mfaEnabled' in incoming()) || incoming().mfaEnabled == false)
             : ('mfaEnabled' in incoming() && incoming().mfaEnabled == existing().mfaEnabled))
           && incoming().sessionVersion == existing().sessionVersion
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'avatar', 'emailVerified', 'lastLogin', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'avatar', 'emailVerified', 'lastLogin', 'updatedAt'])) ||
+        (request.auth.uid == userId
+          && existing().active == false
+          && existing().suspended == false
+          && ('pendingApproval' in existing()) && existing().pendingApproval == true
+          && incoming().uid == existing().uid
+          && incoming().orgId == existing().orgId
+          && incoming().sessionVersion == existing().sessionVersion
+          && hasMatchingStaffInvite(incoming()))
       );
       allow delete: if isValidId(userId) && isOwner() && userId != request.auth.uid;
     }
@@ -801,7 +824,16 @@ service cloud.firestore {
     match /users_public/{userId} {
       allow get: if isValidId(userId) && (isOwner() || isActiveStaff());
       allow list: if (isOwner() || isActiveStaff()) && isSameOrg(resource.data);
-      allow create, update: if isValidId(userId) && isValidUserPublic(incoming()) && isOwner();
+      allow create: if isValidId(userId) && isValidUserPublic(incoming()) && (
+        isOwner() ||
+        (isSignedIn()
+          && request.auth.uid == userId
+          && incoming().uid == userId
+          && incoming().orgId == 'al-madina-main'
+          && incoming().role == 'Custom'
+          && incoming().active == false)
+      );
+      allow update: if isValidId(userId) && isValidUserPublic(incoming()) && isOwner();
       allow delete: if isValidId(userId) && isOwner();
     }
 

@@ -20,6 +20,9 @@ export interface User {
   sessionVersion?: number;
   permissions?: PermissionsMatrix;
   lastLogin: string;
+  lastSeen?: string;
+  presenceStatus?: 'online' | 'offline';
+  pendingApproval?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }

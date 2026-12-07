@@ -42,19 +42,15 @@ function resolveServerPort(): number {
 }
 
 const PORT = resolveServerPort();
-const CANONICAL_OWNER_EMAIL = 'clientbridge28@gmail.com';
-const SECONDARY_ADMIN_EMAIL = 'wrelectronicsofficial@gmail.com';
-const CANONICAL_OWNER_EMAILS: readonly string[] = [
-  CANONICAL_OWNER_EMAIL,
-  SECONDARY_ADMIN_EMAIL,
-];
-const OWNER_ALERT_EMAIL = (process.env.OWNER_ALERT_EMAIL || CANONICAL_OWNER_EMAIL).toLowerCase();
+const CANONICAL_OWNER_EMAIL = 'wrelectronicsofficial@gmail.com';
+const CANONICAL_OWNER_EMAILS: readonly string[] = [CANONICAL_OWNER_EMAIL];
+const OWNER_ALERT_EMAIL = (process.env.OWNER_ALERT_EMAIL || CANONICAL_OWNER_EMAIL).trim().toLowerCase();
 const ORG_ID = 'al-madina-main';
 const GH_PAGES_BASE = '/Al-Madina-Electronics-Appliances';
 
 function isCanonicalOwnerEmail(email?: string | null): boolean {
   const normalized = String(email || '').trim().toLowerCase();
-  return Boolean(normalized && (CANONICAL_OWNER_EMAILS.includes(normalized) || normalized === OWNER_ALERT_EMAIL));
+  return Boolean(normalized && normalized === CANONICAL_OWNER_EMAIL);
 }
 
 interface FirebaseAppletConfig {
@@ -221,12 +217,14 @@ const wpRuntimeConfig: ServerWpConfig = {
 interface OtpChallenge {
   codeHash: string;
   expiresAt: number;
+  lastSentAt?: number;
   attempts: number;
   used: boolean;
 }
 const otpStore = new Map<string, OtpChallenge>();
 const otpRateLimiter = new Map<string, number[]>();
 const aiRateLimiter = new Map<string, number[]>();
+const resetAuditRateLimiter = new Map<string, number[]>();
 
 async function saveOtpChallenge(uid: string, challenge: OtpChallenge): Promise<void> {
   otpStore.set(uid, challenge);
@@ -453,6 +451,37 @@ function extractClientIp(req: Request): string {
     : (req.headers['x-real-ip'] as string) || req.ip || req.socket?.remoteAddress || 'unknown';
   const cleaned = String(raw || 'unknown').trim().replace(/^::ffff:/i, '');
   return cleaned.slice(0, 120) || 'unknown';
+}
+
+async function syncUserCustomClaims(
+  uid: string,
+  params: {
+    role: string;
+    isOwner: boolean;
+    active: boolean;
+    suspended: boolean;
+    sessionVersion: number;
+  }
+): Promise<{ synced: boolean; warning?: string }> {
+  if (!adminAuth) {
+    return { synced: false, warning: 'Firebase Admin Auth unavailable.' };
+  }
+  try {
+    await adminAuth.setCustomUserClaims(uid, {
+      role: params.role,
+      isOwner: Boolean(params.isOwner),
+      orgId: ORG_ID,
+      active: Boolean(params.active),
+      suspended: Boolean(params.suspended),
+      sessionVersion: Math.max(1, Math.floor(Number(params.sessionVersion) || 1)),
+    });
+    return { synced: true };
+  } catch (err: any) {
+    return {
+      synced: false,
+      warning: err?.message || 'Could not update custom claims (requires roles/firebaseauth.admin on server IAM).',
+    };
+  }
 }
 
 async function startServer() {
@@ -697,6 +726,12 @@ async function startServer() {
     if ((hasBackendPermission(req, 'inventory', 'VIEW') || hasBackendPermission(req, 'pos', 'VIEW')) && rawContext.inventory) {
       scopedContext.inventory = rawContext.inventory;
     }
+    if ((hasBackendPermission(req, 'inventory', 'VIEW') || hasBackendPermission(req, 'pos', 'VIEW')) && rawContext.catalog) {
+      scopedContext.catalog = rawContext.catalog;
+    }
+    if ((hasBackendPermission(req, 'pos', 'VIEW') || hasBackendPermission(req, 'reports', 'VIEW')) && rawContext.recentSales) {
+      scopedContext.recentSales = rawContext.recentSales;
+    }
     if (hasBackendPermission(req, 'installments', 'VIEW') && rawContext.installments) {
       scopedContext.installments = rawContext.installments;
     }
@@ -778,9 +813,20 @@ async function startServer() {
 
     const uid = req.firebaseUser!.uid;
     const email = req.firebaseUser!.email!;
+    const now = Date.now();
+    const existing = await loadOtpChallenge(uid);
+    if (existing && !existing.used && existing.lastSentAt && now - existing.lastSentAt < 60_000) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((60_000 - (now - existing.lastSentAt)) / 1000));
+      res.status(429).json({
+        error: `Please wait ${retryAfterSeconds} seconds before requesting a new OTP code.`,
+        retryAfterSeconds,
+      });
+      return;
+    }
+
     const allowed = await checkAndRecordOtpRateLimit(uid);
     if (!allowed) {
-      res.status(429).json({ error: 'Too many OTP requests. Please wait 10 minutes.' });
+      res.status(429).json({ error: 'Too many OTP requests. Please wait 10 minutes.', retryAfterSeconds: 60 });
       return;
     }
 
@@ -788,7 +834,8 @@ async function startServer() {
     const codeHash = crypto.createHash('sha256').update(`${uid}:${otp}`).digest('hex');
     await saveOtpChallenge(uid, {
       codeHash,
-      expiresAt: Date.now() + 5 * 60 * 1000,
+      expiresAt: now + 5 * 60 * 1000,
+      lastSentAt: now,
       attempts: 0,
       used: false,
     });
@@ -804,7 +851,7 @@ async function startServer() {
       return;
     }
 
-    res.json({ sent: true, expiresInSeconds: 300 });
+    res.json({ sent: true, expiresInSeconds: 300, resendCooldownSeconds: 60 });
   });
 
   app.post('/api/mfa/verify', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
@@ -890,8 +937,15 @@ async function startServer() {
 
   // ---------------- ADMIN LOGIN AUDIT LOG APIs ----------------
   app.post('/api/admin/login-audit', requireFirebaseAuth, requireOwner, async (req: AuthedRequest, res: Response) => {
-    const allowedEventTypes = ['ADMIN_LOGIN_SUCCESS', 'ADMIN_SESSION_RESUME', 'ADMIN_2FA_PASSED', 'ADMIN_2FA_FAILED', 'ADMIN_LOGIN_BLOCKED'];
-    const allowedAuthMethods = ['Google', 'Email/Password', '2FA Email OTP', '2FA Re-Auth', 'Session Restore'];
+    const allowedEventTypes = [
+      'ADMIN_LOGIN_SUCCESS',
+      'ADMIN_LOGOUT',
+      'ADMIN_SESSION_RESUME',
+      'ADMIN_2FA_PASSED',
+      'ADMIN_2FA_FAILED',
+      'ADMIN_LOGIN_BLOCKED',
+    ];
+    const allowedAuthMethods = ['Google', 'Email/Password', '2FA Email OTP', '2FA Re-Auth', 'Session Restore', 'Logout'];
     const allowedStatuses = ['Success', 'Verified', 'Failed', 'Blocked'];
 
     const eventType = allowedEventTypes.includes(String(req.body?.eventType || ''))
@@ -964,7 +1018,204 @@ async function startServer() {
     }
   });
 
+  // ---------------- AUTHENTICATION & PASSWORD RESET AUDIT EVENTS ----------------
+  app.post('/api/audit/auth-event', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    const eventType = String(req.body?.eventType || 'AUTH_EVENT').trim().slice(0, 60);
+    const authMethod = String(req.body?.authMethod || 'Email/Password').trim().slice(0, 60);
+    const details = String(req.body?.details || `Authentication event ${eventType}`).trim().slice(0, 500);
+    const ipAddress = extractClientIp(req);
+    const timestamp = new Date().toISOString();
+
+    await recordServerSecurityEvent({
+      type: eventType,
+      severity: eventType.includes('FAILED') || eventType.includes('BLOCKED') ? 'WARNING' : 'INFO',
+      actorUid: req.firebaseUser!.uid,
+      actorEmail: req.firebaseUser!.email || '',
+      title: `${eventType}: ${req.firebaseUser?.email || req.firebaseUser?.uid}`,
+      details: `${details} (IP: ${ipAddress}, Method: ${authMethod})`,
+      notifiedOwner: false,
+      emailStatus: 'N/A',
+    });
+
+    if (adminDb) {
+      const logId = `LOG-AUTH-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      await adminDb.collection('auditLogs').doc(logId).set({
+        id: logId,
+        orgId: ORG_ID,
+        createdByUid: req.firebaseUser!.uid,
+        timestamp,
+        userId: req.firebaseUser!.uid,
+        userName: String(req.staffProfile?.name || req.firebaseUser?.email || 'User').slice(0, 120),
+        userRole: String(req.staffProfile?.role || (req.isOwnerUser ? 'Owner' : 'Custom')).slice(0, 40),
+        module: 'Authentication',
+        action: eventType,
+        details: `${details} [IP: ${ipAddress}]`,
+      }).catch(() => {});
+    }
+
+    res.status(201).json({ recorded: true, timestamp, ipAddress });
+  });
+
+  app.post('/api/audit/password-reset', async (req: Request, res: Response) => {
+    const ipAddress = extractClientIp(req);
+    const now = Date.now();
+    const recent = (resetAuditRateLimiter.get(ipAddress) || []).filter(t => now - t < 10 * 60 * 1000);
+    if (recent.length >= 10) {
+      res.status(429).json({ recorded: false, error: 'Too many reset audit events from this IP.' });
+      return;
+    }
+    recent.push(now);
+    resetAuditRateLimiter.set(ipAddress, recent);
+
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase().slice(0, 160);
+    if (!rawEmail || !rawEmail.includes('@')) {
+      res.status(400).json({ recorded: false, error: 'Valid email is required.' });
+      return;
+    }
+
+    await recordServerSecurityEvent({
+      type: 'PASSWORD_RESET_REQUESTED',
+      severity: 'INFO',
+      actorUid: 'password-reset-request',
+      actorEmail: rawEmail,
+      title: `Password Reset Requested: ${rawEmail}`,
+      details: `Password reset email requested for ${rawEmail} from IP ${ipAddress}.`,
+      notifiedOwner: false,
+      emailStatus: 'N/A',
+    });
+
+    res.status(201).json({ recorded: true });
+  });
+
+  // ---------------- SECURE CANONICAL OWNER BOOTSTRAP ----------------
+  app.post('/api/admin/bootstrap-owner', async (req: Request, res: Response) => {
+    if (!adminAuth) {
+      res.status(503).json({ error: 'Firebase Admin SDK is not initialized.' });
+      return;
+    }
+
+    const secretHeader = String(req.headers['x-owner-bootstrap-secret'] || '');
+    const envSecret = String(process.env.OWNER_BOOTSTRAP_SECRET || '').trim();
+    const hasSecretMatch = Boolean(
+      envSecret &&
+      secretHeader &&
+      secretHeader.length === envSecret.length &&
+      crypto.timingSafeEqual(Buffer.from(secretHeader), Buffer.from(envSecret))
+    );
+
+    let ownerUid = '';
+    let ownerEmail = CANONICAL_OWNER_EMAIL;
+    let ownerDisplayName = 'WR Electronics Official';
+
+    if (hasSecretMatch) {
+      try {
+        const ownerUser = await adminAuth.getUserByEmail(CANONICAL_OWNER_EMAIL);
+        ownerUid = ownerUser.uid;
+        ownerEmail = (ownerUser.email || CANONICAL_OWNER_EMAIL).toLowerCase();
+        ownerDisplayName = ownerUser.displayName || 'WR Electronics Official';
+      } catch (err: any) {
+        res.status(404).json({
+          error: `Firebase Auth account for ${CANONICAL_OWNER_EMAIL} does not exist yet: ${err?.message || ''}`,
+        });
+        return;
+      }
+    } else {
+      const authHeader = req.headers.authorization || '';
+      const match = authHeader.match(/^Bearer\s+(.+)$/i);
+      if (!match) {
+        res.status(401).json({ error: 'Authorization Bearer token or valid OWNER_BOOTSTRAP_SECRET required.' });
+        return;
+      }
+      try {
+        const decoded = await adminAuth.verifyIdToken(match[1], true);
+        if (!decoded.email_verified || !isCanonicalOwnerEmail(decoded.email)) {
+          res.status(403).json({ error: `Only verified canonical Owner (${CANONICAL_OWNER_EMAIL}) may invoke owner bootstrap.` });
+          return;
+        }
+        ownerUid = decoded.uid;
+        ownerEmail = (decoded.email || CANONICAL_OWNER_EMAIL).toLowerCase();
+        ownerDisplayName = decoded.name || 'WR Electronics Official';
+      } catch (err: any) {
+        res.status(401).json({ error: err?.message || 'Invalid Firebase ID token.' });
+        return;
+      }
+    }
+
+    const claimsRes = await syncUserCustomClaims(ownerUid, {
+      role: 'Owner',
+      isOwner: true,
+      active: true,
+      suspended: false,
+      sessionVersion: 1,
+    });
+
+    const now = new Date().toISOString();
+    let firestoreSynced = false;
+    if (adminDb) {
+      try {
+        await Promise.all([
+          adminDb.collection('admins').doc(ownerUid).set(
+            { uid: ownerUid, email: ownerEmail, role: 'Owner', createdAt: now },
+            { merge: true }
+          ),
+          adminDb.collection('users').doc(ownerUid).set(
+            {
+              id: ownerUid,
+              uid: ownerUid,
+              orgId: ORG_ID,
+              name: ownerDisplayName,
+              email: ownerEmail,
+              role: 'Owner',
+              active: true,
+              suspended: false,
+              emailVerified: true,
+              sessionVersion: 1,
+              updatedAt: now,
+            },
+            { merge: true }
+          ),
+          adminDb.collection('users_public').doc(ownerUid).set(
+            {
+              uid: ownerUid,
+              orgId: ORG_ID,
+              name: ownerDisplayName,
+              role: 'Owner',
+              active: true,
+            },
+            { merge: true }
+          ),
+        ]);
+        firestoreSynced = true;
+      } catch {
+        firestoreSynced = false;
+      }
+    }
+
+    res.json({
+      bootstrapped: true,
+      uid: ownerUid,
+      email: ownerEmail,
+      claimsSynced: claimsRes.synced,
+      claimsWarning: claimsRes.warning,
+      firestoreSynced,
+    });
+  });
+
   // ---------------- OWNER SUPER ADMIN USER & SESSION APIs ----------------
+  const ALLOWED_ERP_ROLES = [
+    'Owner',
+    'Administrator',
+    'Manager',
+    'Accountant',
+    'Cashier',
+    'StockManager',
+    'InventoryManager',
+    'SalesStaff',
+    'RecoveryOfficer',
+    'Receptionist',
+    'Custom',
+  ];
+
   app.post('/api/admin/users', requireFirebaseAuth, requireOwner, async (req: AuthedRequest, res: Response) => {
     if (!adminAuth || !adminDb) {
       res.status(503).json({ error: 'Firebase Admin SDK unavailable.' });
@@ -972,17 +1223,16 @@ async function startServer() {
     }
     const { name, email, password, phone = '', role = 'Cashier', customRoleName = '', permissions = {}, mfaEnabled = false } = req.body || {};
     const normalizedEmail = String(email || '').trim().toLowerCase();
-    const allowedRoles = ['Owner', 'Manager', 'Accountant', 'Cashier', 'StockManager', 'RecoveryOfficer', 'Receptionist', 'Custom'];
     if (!name || !normalizedEmail) {
       res.status(400).json({ error: 'Staff name and email are required.' });
       return;
     }
-    if (!allowedRoles.includes(String(role))) {
+    if (!ALLOWED_ERP_ROLES.includes(String(role))) {
       res.status(400).json({ error: `Invalid staff role "${role}".` });
       return;
     }
     if (role === 'Owner' && !isCanonicalOwnerEmail(normalizedEmail)) {
-      res.status(403).json({ error: `Owner Super Admin role can only be assigned to canonical owners (${CANONICAL_OWNER_EMAILS.join(', ')}).` });
+      res.status(403).json({ error: `Owner Super Admin role can only be assigned to canonical owner (${CANONICAL_OWNER_EMAIL}).` });
       return;
     }
 
@@ -1009,7 +1259,7 @@ async function startServer() {
         uid: authUser.uid,
         orgId: ORG_ID,
         name: String(name).trim(),
-        email: String(email).trim(),
+        email: normalizedEmail,
         role,
         customRoleName: String(customRoleName || ''),
         phone: String(phone || ''),
@@ -1017,6 +1267,7 @@ async function startServer() {
         suspended: false,
         emailVerified: authUser.emailVerified,
         mfaEnabled: Boolean(mfaEnabled),
+        pendingApproval: false,
         sessionVersion: 1,
         permissions,
         lastLogin: '',
@@ -1031,6 +1282,14 @@ async function startServer() {
         name: userDoc.name,
         role: userDoc.role,
         active: true,
+      });
+
+      const claimsRes = await syncUserCustomClaims(authUser.uid, {
+        role: String(role),
+        isOwner: isCanonicalOwnerEmail(normalizedEmail),
+        active: true,
+        suspended: false,
+        sessionVersion: 1,
       });
 
       const mailRes = await sendSecurityEmail(
@@ -1049,9 +1308,116 @@ async function startServer() {
         emailStatus: mailRes.sent ? 'Sent' : mailRes.reason || 'Skipped',
       });
 
-      res.status(201).json({ user: userDoc, emailNotification: mailRes });
+      res.status(201).json({ user: userDoc, claimsSynced: claimsRes.synced, emailNotification: mailRes });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to provision staff user.' });
+    }
+  });
+
+  app.patch('/api/admin/users/:uid', requireFirebaseAuth, requireOwner, async (req: AuthedRequest, res: Response) => {
+    if (!adminAuth || !adminDb) {
+      res.status(503).json({ error: 'Firebase Admin SDK unavailable.' });
+      return;
+    }
+    const targetUid = String(req.params.uid || '').trim();
+    if (!targetUid) {
+      res.status(400).json({ error: 'Target user UID is required.' });
+      return;
+    }
+    try {
+      const userRef = adminDb.collection('users').doc(targetUid);
+      const snap = await userRef.get();
+      if (!snap.exists) {
+        res.status(404).json({ error: 'User profile not found.' });
+        return;
+      }
+      const existing = snap.data() || {};
+      const targetEmail = String(existing.email || '').toLowerCase();
+      if (isCanonicalOwnerEmail(targetEmail)) {
+        res.status(403).json({ error: 'Canonical Owner account cannot be suspended or demoted.' });
+        return;
+      }
+
+      const {
+        role,
+        customRoleName,
+        permissions,
+        active,
+        suspended,
+        suspendedReason,
+        mfaEnabled,
+        pendingApproval,
+      } = req.body || {};
+
+      if (role !== undefined) {
+        if (!ALLOWED_ERP_ROLES.includes(String(role)) || String(role) === 'Owner') {
+          res.status(400).json({ error: `Invalid or forbidden staff role "${role}".` });
+          return;
+        }
+      }
+
+      const nextActive = typeof active === 'boolean' ? active : Boolean(existing.active);
+      const nextSuspended = typeof suspended === 'boolean' ? suspended : Boolean(existing.suspended);
+      const nextRole = role !== undefined ? String(role) : String(existing.role || 'Custom');
+      const prevVersion = Number(existing.sessionVersion || 1);
+      const mustBumpSession =
+        nextSuspended === true ||
+        nextActive === false ||
+        role !== undefined ||
+        permissions !== undefined;
+      const nextSessionVersion = mustBumpSession ? prevVersion + 1 : prevVersion;
+
+      const patchPayload: Record<string, any> = {
+        role: nextRole,
+        active: nextActive,
+        suspended: nextSuspended,
+        sessionVersion: nextSessionVersion,
+        updatedAt: new Date().toISOString(),
+      };
+      if (typeof customRoleName === 'string') patchPayload.customRoleName = customRoleName;
+      if (permissions && typeof permissions === 'object') patchPayload.permissions = permissions;
+      if (typeof suspendedReason === 'string') patchPayload.suspendedReason = suspendedReason;
+      if (typeof mfaEnabled === 'boolean') patchPayload.mfaEnabled = mfaEnabled;
+      if (typeof pendingApproval === 'boolean') patchPayload.pendingApproval = pendingApproval;
+
+      await userRef.set(patchPayload, { merge: true });
+      await adminDb.collection('users_public').doc(targetUid).set(
+        {
+          uid: targetUid,
+          orgId: ORG_ID,
+          name: existing.name || 'Staff',
+          role: nextRole,
+          active: nextActive && !nextSuspended,
+        },
+        { merge: true }
+      );
+
+      if (mustBumpSession) {
+        await adminAuth.revokeRefreshTokens(targetUid).catch(() => {});
+      }
+
+      const claimsRes = await syncUserCustomClaims(targetUid, {
+        role: nextRole,
+        isOwner: false,
+        active: nextActive,
+        suspended: nextSuspended,
+        sessionVersion: nextSessionVersion,
+      });
+
+      await recordServerSecurityEvent({
+        type: nextSuspended ? 'STAFF_SUSPENDED' : pendingApproval === false && nextActive ? 'STAFF_APPROVED' : 'STAFF_UPDATED',
+        severity: nextSuspended ? 'WARNING' : 'INFO',
+        actorUid: req.firebaseUser!.uid,
+        actorEmail: req.firebaseUser!.email,
+        title: `Staff Updated: ${existing.name || targetEmail}`,
+        details: `Updated ${targetEmail} -> role=${nextRole}, active=${nextActive}, suspended=${nextSuspended}, sessionVersion=${nextSessionVersion}.`,
+        notifiedOwner: false,
+        emailStatus: 'N/A',
+      });
+
+      res.json({ updated: true, claimsSynced: claimsRes.synced, sessionVersion: nextSessionVersion });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to update staff user.' });
     }
   });
 
@@ -1066,14 +1432,24 @@ async function startServer() {
       const userRef = adminDb.collection('users').doc(targetUid);
       const snap = await userRef.get();
       const prevVersion = Number(snap.data()?.sessionVersion || 1);
-      await userRef.set({ sessionVersion: prevVersion + 1, updatedAt: new Date().toISOString() }, { merge: true });
+      const nextVersion = prevVersion + 1;
+      await userRef.set({ sessionVersion: nextVersion, updatedAt: new Date().toISOString() }, { merge: true });
+
+      const userData = snap.data() || {};
+      await syncUserCustomClaims(targetUid, {
+        role: String(userData.role || 'Custom'),
+        isOwner: isCanonicalOwnerEmail(userData.email),
+        active: Boolean(userData.active ?? true),
+        suspended: Boolean(userData.suspended ?? false),
+        sessionVersion: nextVersion,
+      });
 
       const sessionsSnap = await adminDb.collection('sessions').where('uid', '==', targetUid).where('revoked', '==', false).get();
       const batch = adminDb.batch();
       sessionsSnap.docs.forEach(d => batch.update(d.ref, { revoked: true }));
       await batch.commit();
 
-      res.json({ revoked: true, newSessionVersion: prevVersion + 1 });
+      res.json({ revoked: true, newSessionVersion: nextVersion });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to revoke sessions.' });
     }
