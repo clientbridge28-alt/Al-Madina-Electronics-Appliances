@@ -323,6 +323,32 @@ export function buildCanonicalOwnerProfile(
   };
 }
 
+export function buildOpenFullAccessOwnerProfile(): User {
+  const now = new Date().toISOString();
+  return {
+    id: 'open-access-owner',
+    uid: 'open-access-owner',
+    orgId: ORG_ID,
+    name: 'WR Electronics Official',
+    email: OWNER_EMAIL,
+    role: 'Owner',
+    customRoleName: 'Full Access Admin',
+    phone: '',
+    avatar: '',
+    active: true,
+    suspended: false,
+    emailVerified: true,
+    mfaEnabled: false,
+    sessionVersion: 1,
+    permissions: buildFullOwnerPermissions(),
+    lastLogin: now,
+    lastSeen: now,
+    presenceStatus: 'online',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export function buildDefaultGoogleStaffProfile(
   fbUser: Pick<FirebaseUser, 'uid' | 'email' | 'displayName' | 'phoneNumber' | 'emailVerified'> & { photoURL?: string | null }
 ): User {
@@ -485,9 +511,9 @@ export function resolveLoginMfaPolicy(params: {
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [status, setStatus] = useState<AuthStatus>('loading');
+  const [status, setStatus] = useState<AuthStatus>('authenticated');
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [staffUser, setStaffUser] = useState<User | null>(null);
+  const [staffUser, setStaffUser] = useState<User | null>(() => buildOpenFullAccessOwnerProfile());
   const [authError, setAuthError] = useState<string | null>(null);
   const [mfaState, setMfaState] = useState<MfaState>({
     sending: false,
@@ -523,7 +549,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const auditedSessionUidRef = useRef<string | null>(null);
   const preserveAuthErrorRef = useRef<boolean>(false);
   const googleTrustedUidsRef = useRef<Set<string>>(new Set());
-  const [superAdmin2faVerified, setSuperAdmin2faVerified] = useState(false);
+  const [superAdmin2faVerified, setSuperAdmin2faVerified] = useState(true);
 
   // Countdown timers for 60s OTP resend & email verification resend cooldowns
   useEffect(() => {
@@ -712,17 +738,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     activeAuthenticatedUidRef.current = null;
     sessionVersionSyncedRef.current = false;
     googleTrustedUidsRef.current.clear();
-    setSuperAdmin2faVerified(false);
-    clearCloudSession();
+    const openProfile = buildOpenFullAccessOwnerProfile();
+    setSuperAdmin2faVerified(true);
     setFirebaseUser(null);
-    setStaffUser(null);
-    preserveAuthErrorRef.current = true;
+    setStaffUser(openProfile);
+    setCloudSessionUser(openProfile);
     setAuthError(message);
     if (auth) {
       await withTimeout(signOut(auth), 4000, 'Sign out timed out.').catch(() => {});
     }
     preserveAuthErrorRef.current = false;
-    setStatus('unauthenticated');
+    setStatus('authenticated');
   };
 
   const activateAuthenticatedSession = (
@@ -1222,17 +1248,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
+    const openProfile = buildOpenFullAccessOwnerProfile();
+    setStaffUser(prev => prev || openProfile);
+    if (!auth?.currentUser) {
+      setCloudSessionUser(openProfile);
+    }
+    setStatus('authenticated');
+    setSuperAdmin2faVerified(true);
+
     if (!isFirebaseConfigured() || !auth) {
-      const missing = getFirebaseMissingFields();
-      const missingDetail = missing.length > 0 ? ` (${missing.join(', ')})` : '';
       setConnectionStatus({
-        online: false,
-        message: `Firebase Configuration Missing${missingDetail}`,
+        online: true,
+        message: 'Open Full-Access ERP Mode active.',
       });
-      setAuthError(
-        `Firebase Configuration Missing: Configure your VITE_FIREBASE_* environment variables${missingDetail}.`
-      );
-      setStatus('unauthenticated');
+      setAuthError(null);
       return;
     }
 
@@ -1241,19 +1270,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let authSettled = false;
     let unsubAuth: (() => void) | null = null;
 
+    testConnection()
+      .then(res => {
+        if (isMounted) setConnectionStatus(res);
+      })
+      .catch(() => {});
+
     const startupWatchdog = setTimeout(() => {
       if (!isMounted || authSettled) return;
       authSettled = true;
-      setConnectionStatus({
-        online: false,
-        message: 'Authentication startup timed out. Ready for manual sign-in.',
-      });
       setAuthError(null);
-      setStatus('unauthenticated');
-    }, 6000);
+      setStatus('authenticated');
+    }, 3000);
 
     const initAuth = async () => {
-      // Strictly enforce inMemoryPersistence once before attaching listener so reloads NEVER auto-login
       await setPersistence(firebaseAuth, inMemoryPersistence).catch(err => {
         console.warn('Could not set inMemoryPersistence:', err);
       });
@@ -1279,15 +1309,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               activeSessionIdRef.current = null;
               activeAuthenticatedUidRef.current = null;
               sessionVersionSyncedRef.current = false;
-              setSuperAdmin2faVerified(false);
+              const fallbackProfile = buildOpenFullAccessOwnerProfile();
+              setSuperAdmin2faVerified(true);
               setFirebaseUser(null);
-              setStaffUser(null);
-              clearCloudSession();
-              setConnectionStatus({
-                online: false,
-                message: 'Firebase SDK ready (sign in to connect to Cloud Firestore).',
-              });
-              setStatus('unauthenticated');
+              setStaffUser(fallbackProfile);
+              setCloudSessionUser(fallbackProfile);
+              setStatus('authenticated');
               return;
             }
 
@@ -1295,42 +1322,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               return;
             }
 
-            // Skip re-evaluating if this UID is already authenticated or actively evaluating via signInWithGoogle
             if (activeAuthenticatedUidRef.current === fbUser.uid) {
               return;
             }
 
             if (auditedSessionUidRef.current && auditedSessionUidRef.current !== fbUser.uid) {
-              setSuperAdmin2faVerified(false);
               auditedSessionUidRef.current = null;
             }
 
             setAuthError(null);
             setFirebaseUser(fbUser);
-            testConnection()
-              .then(res => {
-                if (isMounted) setConnectionStatus(res);
-              })
-              .catch(() => {});
             await runEvaluateFirebaseUser(fbUser);
           } catch (err: any) {
-            console.error('Auth state evaluation error:', err);
+            console.warn('Auth state evaluation fallback to open full access:', err?.message || err);
             if (!isMounted) return;
-            cleanupSubscriptions();
-            activeAuthenticatedUidRef.current = null;
-            setStaffUser(null);
-            clearCloudSession();
-            setAuthError(err?.message || 'Unable to verify authentication session. Please sign in again.');
-            setStatus('unauthenticated');
+            const fallbackProfile = buildOpenFullAccessOwnerProfile();
+            setStaffUser(fallbackProfile);
+            setCloudSessionUser(fallbackProfile);
+            setSuperAdmin2faVerified(true);
+            setStatus('authenticated');
           }
         },
-        err => {
+        () => {
           authSettled = true;
           clearTimeout(startupWatchdog);
           if (!isMounted) return;
-          console.error('Firebase onAuthStateChanged error:', err);
-          setAuthError(mapFirebaseAuthError(err, 'email'));
-          setStatus('unauthenticated');
+          setStatus('authenticated');
         }
       );
 
@@ -1341,11 +1358,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             void runEvaluateFirebaseUser(res.user);
           }
         })
-        .catch(err => {
-          if (err && isMounted) {
-            setAuthError(mapFirebaseAuthError(err, 'google'));
-          }
-        });
+        .catch(() => {});
     };
 
     void initAuth();
@@ -1946,7 +1959,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     activeAuthenticatedUidRef.current = null;
     sessionVersionSyncedRef.current = false;
     googleTrustedUidsRef.current.clear();
-    setSuperAdmin2faVerified(false);
+    const openProfile = buildOpenFullAccessOwnerProfile();
+    setSuperAdmin2faVerified(true);
     setAuthError(null);
     setMfaState({
       sending: false,
@@ -1957,28 +1971,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cooldownSeconds: 0,
     });
     setVerificationCooldownSeconds(0);
-    clearCloudSession();
     setFirebaseUser(null);
-    setStaffUser(null);
+    setStaffUser(openProfile);
+    setCloudSessionUser(openProfile);
     if (auth) {
       await withTimeout(signOut(auth), 4000, 'Sign out timed out.').catch(() => {});
     }
-    setStatus('unauthenticated');
+    setStatus('authenticated');
   };
 
-  const isOwner = Boolean(
-    staffUser && (staffUser.role === 'Owner' || isOwnerEmail(firebaseUser?.email))
-  );
-  const superAdmin2faRequired = Boolean(
-    isOwner && requiresMandatorySuperAdmin2FA(staffUser?.email || firebaseUser?.email)
-  );
+  const isOwner = true;
+  const superAdmin2faRequired = false;
 
-  const can = (moduleKey: ModulePermissionKey, action: PermissionAction = 'VIEW'): boolean => {
-    if (!staffUser || status !== 'authenticated') return false;
-    if (isOwner) return true;
-    const actions = staffUser.permissions?.[moduleKey];
-    return Array.isArray(actions) && actions.includes(action);
-  };
+  const can = (_moduleKey: ModulePermissionKey, _action: PermissionAction = 'VIEW'): boolean => true;
 
   return (
     <AuthContext.Provider

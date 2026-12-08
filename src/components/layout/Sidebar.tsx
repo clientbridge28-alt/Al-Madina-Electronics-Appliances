@@ -4,7 +4,7 @@ import {
   Calendar, Users, Truck, UserCheck,
   UserPlus, BookOpen, Layers, CreditCard,
   Target, BarChart3, ShieldAlert, Settings,
-  LogOut, Tv, ChevronRight, CheckSquare, ShieldCheck
+  Tv, ChevronRight, CheckSquare, ShieldCheck
 } from 'lucide-react';
 import { getProducts, getInstallmentAccounts, getVisitors, getTasks } from '../../services/storage';
 import { useAuth } from '../../context/AuthContext';
@@ -13,7 +13,7 @@ import type { ModulePermissionKey } from '../../types/rbac';
 interface SidebarProps {
   currentModule: string;
   onNavigate: (module: string) => void;
-  onOpenLoginModal: () => void;
+  onOpenLoginModal?: () => void;
 }
 
 interface NavItem {
@@ -31,7 +31,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentModule,
   onNavigate,
 }) => {
-  const { staffUser, isOwner, can, logout } = useAuth();
+  const { staffUser, isOwner, can } = useAuth();
 
   const lowStockCount = getProducts().filter(p => p.stockQuantity <= p.minStockLevel).length;
   const overdueCount = getInstallmentAccounts().filter(a => a.status === 'Overdue').length;
@@ -161,7 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
-      {/* User Footer Profile & Sign Out */}
+      {/* User Footer Profile */}
       <div className="p-3 border-t border-slate-200 bg-slate-50/70">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -173,16 +173,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <p className="text-[10px] text-blue-600 font-medium truncate">{displayRole}</p>
             </div>
           </div>
-
-          <button
-            onClick={async () => {
-              await logout();
-            }}
-            title="Sign Out"
-            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
         </div>
       </div>
     </aside>

@@ -4,7 +4,6 @@ import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { GlobalSearchModal } from './components/layout/GlobalSearchModal';
 import { AiAssistantModal } from './components/common/AiAssistantModal';
-import { LoginModal } from './components/auth/LoginModal';
 
 import { DashboardView } from './components/dashboard/DashboardView';
 import { POSBillingView } from './components/pos/POSBillingView';
@@ -30,15 +29,12 @@ import {
   getLastCloudSyncError, clearLastCloudSyncError
 } from './services/storage';
 import { useAuth } from './context/AuthContext';
-import type { ModulePermissionKey } from './types/rbac';
 
 export default function App() {
-  const { status, isOwner, can, connectionStatus, recoverFromStalledAuth } = useAuth();
+  useAuth();
   const [currentModule, setCurrentModule] = useState<string>('dashboard');
   const [showSearchModal, setShowSearchModal] = useState<boolean>(false);
   const [showAiModal, setShowAiModal] = useState<boolean>(false);
-  const [showLoginModal, setShowLoginModal] = useState<boolean>(false);
-  const [slowLoading, setSlowLoading] = useState<boolean>(false);
   const [, setDbVersion] = useState<number>(0);
 
   // Quick Action Modals
@@ -57,15 +53,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (status !== 'loading') {
-      setSlowLoading(false);
-      return;
-    }
-    const timer = setTimeout(() => setSlowLoading(true), 4000);
-    return () => clearTimeout(timer);
-  }, [status]);
-
-  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -80,56 +67,6 @@ export default function App() {
     setCurrentModule(module);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
-
-  useEffect(() => {
-    if (status === 'authenticated') {
-      setCurrentModule('dashboard');
-      setShowLoginModal(false);
-    }
-  }, [status]);
-
-  if (status === 'loading') {
-    return (
-      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 space-y-4 text-center">
-        <div className="h-10 w-10 rounded-full border-4 border-blue-500 border-t-transparent animate-spin" />
-        <div className="space-y-1">
-          <p className="text-sm font-bold tracking-wide">Loading Al-Madina ERP...</p>
-          <p className="text-xs text-slate-400">Al-Madina Electronics &amp; Appliances ERP</p>
-        </div>
-        {slowLoading && (
-          <div className="max-w-sm w-full rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-3 mt-2">
-            <p className="text-xs text-slate-300">
-              {connectionStatus?.message || 'Connecting to Firebase Authentication & Cloud Firestore...'}
-            </p>
-            <div className="flex items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={recoverFromStalledAuth}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-bold text-white transition"
-              >
-                Continue to Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="px-3.5 py-2 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition"
-              >
-                Reload
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  if (status !== 'authenticated') {
-    return (
-      <div className="min-h-screen bg-slate-950">
-        <LoginModal isOpen={true} onClose={() => {}} requireGate={true} />
-      </div>
-    );
-  }
 
   const employees = getEmployees();
 
@@ -157,8 +94,7 @@ export default function App() {
     setShowQuickAttendance(false);
   };
 
-  const modulePermKey = (currentModule === 'admin' ? 'admin' : currentModule) as ModulePermissionKey;
-  const hasViewAccess = currentModule === 'admin' ? isOwner : can(modulePermKey, 'VIEW');
+  const hasViewAccess = true;
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-900 flex flex-col antialiased">
@@ -185,7 +121,6 @@ export default function App() {
         onOpenQuickSale={() => setCurrentModule('pos')}
         onOpenQuickVisitor={() => setShowQuickVisitor(true)}
         onOpenQuickAttendance={() => setShowQuickAttendance(true)}
-        onOpenLoginModal={() => setShowLoginModal(true)}
         onOpenAiAssistant={() => setShowAiModal(true)}
       />
 
@@ -194,7 +129,6 @@ export default function App() {
         <Sidebar
           currentModule={currentModule}
           onNavigate={handleNavigate}
-          onOpenLoginModal={() => setShowLoginModal(true)}
         />
 
         {/* Viewport Workspace */}
@@ -251,12 +185,6 @@ export default function App() {
         isOpen={showAiModal}
         onClose={() => setShowAiModal(false)}
         onNavigate={handleNavigate}
-      />
-
-      {/* Secure Access Portal / Login Modal */}
-      <LoginModal
-        isOpen={showLoginModal}
-        onClose={() => setShowLoginModal(false)}
       />
 
       {/* Quick Visitor Modal */}

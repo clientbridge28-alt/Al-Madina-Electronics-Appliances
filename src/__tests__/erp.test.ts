@@ -118,6 +118,7 @@ import {
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  buildOpenFullAccessOwnerProfile,
   evaluatePasswordStrength,
   FIREBASE_AUTH_PERSISTENCE_MODE,
   mapFirebaseAuthError,
@@ -3006,11 +3007,18 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
       })
     ).toBe(false);
 
-    // Verify Google-only LoginModal UI removes email/password/signup forms and server offline endpoint exists
-    const loginModalSrc = readFileSync(resolve(process.cwd(), 'src/components/auth/LoginModal.tsx'), 'utf8');
-    expect(loginModalSrc).toContain('Continue with Google');
-    expect(loginModalSrc).not.toContain('Create Account');
-    expect(loginModalSrc).not.toContain('Forgot Password');
+    // Verify App.tsx has no LoginModal gate and buildOpenFullAccessOwnerProfile grants complete 21-module access
+    const appSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    expect(appSrc).not.toContain('<LoginModal');
+
+    const openOwner = buildOpenFullAccessOwnerProfile();
+    expect(openOwner.role).toBe('Owner');
+    expect(openOwner.active).toBe(true);
+    for (const mod of ERP_MODULE_DEFINITIONS) {
+      expect(openOwner.permissions?.[mod.key]).toEqual(
+        expect.arrayContaining(['VIEW', 'CREATE', 'EDIT', 'DELETE', 'EXPORT', 'APPROVE', 'MANAGE'])
+      );
+    }
 
     const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
     expect(serverSrc).toContain("app.post('/api/presence/offline'");

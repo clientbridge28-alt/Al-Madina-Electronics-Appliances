@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Search, Bell, UserCheck, ShoppingCart,
-  UserPlus, Shield, ChevronDown, LogOut,
+  UserPlus, Shield, ChevronDown,
   AlertTriangle, Store, Cloud, ShieldCheck, KeyRound, Sparkles
 } from 'lucide-react';
 import {
@@ -18,7 +18,7 @@ interface HeaderProps {
   onOpenQuickSale: () => void;
   onOpenQuickVisitor: () => void;
   onOpenQuickAttendance: () => void;
-  onOpenLoginModal: () => void;
+  onOpenLoginModal?: () => void;
   onOpenAiAssistant?: () => void;
 }
 
@@ -35,7 +35,6 @@ export const Header: React.FC<HeaderProps> = ({
     isOwner,
     connectionStatus,
     can,
-    logout,
   } = useAuth();
 
   const settings = getSettings();
@@ -286,17 +285,9 @@ export const Header: React.FC<HeaderProps> = ({
                   className="w-full flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>Owner Super Admin & Security</span>
+                  <span>Owner Super Admin &amp; Security</span>
                 </button>
               )}
-
-              <button
-                onClick={async () => { setShowProfileDropdown(false); await logout(); }}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Sign Out</span>
-              </button>
             </div>
           )}
         </div>
