@@ -482,6 +482,8 @@
         "chassisNumber": { "type": "string", "maxLength": 120 },
         "registrationNumber": { "type": "string", "maxLength": 120 },
         "salesInvoiceNo": { "type": "string", "maxLength": 64 },
+        "items": { "type": "array", "description": "Multi-item financed catalog line items." },
+        "stockDeducted": { "type": "boolean", "description": "Whether catalog stock was deducted upon plan creation." },
         "cashPrice": { "type": "number" },
         "installmentPrice": { "type": "number" },
         "downPayment": { "type": "number" },

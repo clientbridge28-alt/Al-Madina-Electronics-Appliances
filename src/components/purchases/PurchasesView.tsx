@@ -492,16 +492,11 @@ export const PurchasesView: React.FC = () => {
                     productName: p.name,
                     brand: p.brand,
                     modelNumber: p.modelNumber,
-                    quantity: 5,
+                    quantity: 1,
                     purchasePrice: p.purchasePrice,
-                    total: p.purchasePrice * 5,
+                    total: p.purchasePrice,
                     serialNumbers: [],
-                    unitDetails: Array.from({ length: 5 }, () => ({
-                      serialNumber: '',
-                      engineNumber: '',
-                      chassisNumber: '',
-                      registrationNumber: '',
-                    })),
+                    unitDetails: [],
                   },
                 ]);
               }

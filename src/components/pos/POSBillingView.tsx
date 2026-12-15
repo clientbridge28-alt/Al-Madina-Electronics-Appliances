@@ -110,6 +110,9 @@ export const POSBillingView: React.FC<POSBillingViewProps> = ({
         ? 'Installment'
         : 'Cash'
     );
+    if (initialFormMode === 'Wholesale') {
+      setAmountPaid(0);
+    }
   }, [initialFormMode, formModeTick]);
 
   const handleDirectPrint = (invoice: SalesInvoice, format?: 'A4' | 'Thermal') => {
@@ -167,7 +170,10 @@ export const POSBillingView: React.FC<POSBillingViewProps> = ({
   const addToCart = (product: Product) => {
     const canOverride = isOwner && allowNegativeOverride;
     if (product.stockQuantity <= 0 && !canOverride) {
-      setNotice({ type: 'error', text: `Cannot add ${product.name}: Out of Stock!` });
+      setNotice({
+        type: 'error',
+        text: `Cannot add ${product.name}: Out of Stock (0 units). Add stock via Purchase Invoice first or enable Owner Negative Stock Override.`,
+      });
       return;
     }
 
@@ -1105,6 +1111,12 @@ export const POSBillingView: React.FC<POSBillingViewProps> = ({
               </optgroup>
             )}
           </select>
+
+          {formMode === 'Wholesale' && selectedCustomerId === 'walk-in' && (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              Select a Dealer, Customer, or Vendor above to keep a running Khata (+ invoices / - Wasooli payments) across visits.
+            </p>
+          )}
 
           {/* Live Khata Balance & Quick Wasooli Box */}
           {selectedCustomerObj && (

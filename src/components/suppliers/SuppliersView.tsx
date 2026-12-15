@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Truck, Plus, Search, Phone, FileText, X, Printer, DollarSign, Edit3 } from 'lucide-react';
+import { Truck, Plus, Search, Phone, FileText, X, Printer, DollarSign, Edit3, CheckCircle, AlertCircle } from 'lucide-react';
 import { getSuppliers, saveSupplier, getSupplierLedgerEntries, createVoucher, subscribeToDatabase } from '../../services/storage';
 import { Supplier } from '../../types/erp';
 import { Badge } from '../common/Badge';
@@ -16,8 +16,10 @@ export const SuppliersView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
-  const [showPayModal, setShowPayModal] = useState(false);
+  const [payingSupplier, setPayingSupplier] = useState<Supplier | null>(null);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [payError, setPayError] = useState<string | null>(null);
 
   // New / Edit Supplier Form
   const [companyName, setCompanyName] = useState('');
@@ -31,7 +33,7 @@ export const SuppliersView: React.FC = () => {
 
   // Supplier Pay Form
   const [payAmount, setPayAmount] = useState<number>(0);
-  const [payMethod, setPayMethod] = useState<'Cash' | 'Bank'>('Bank');
+  const [payMethod, setPayMethod] = useState<'Cash' | 'Bank' | 'Cheque'>('Bank');
   const [payNarration, setPayNarration] = useState('');
 
   const totalPayables = useMemo(() => 
@@ -86,25 +88,47 @@ export const SuppliersView: React.FC = () => {
     };
 
     saveSupplier(payload);
-    setSuppliers(getSuppliers());
+    const updatedList = getSuppliers();
+    setSuppliers(updatedList);
+    if (selectedSupplier?.id === payload.id) {
+      setSelectedSupplier(updatedList.find(s => s.id === payload.id) || payload);
+    }
+    setNotice({
+      type: 'success',
+      text: editingSupplier
+        ? `Updated supplier account: ${payload.companyName}`
+        : `Registered new supplier: ${payload.companyName}`,
+    });
     setEditingSupplier(null);
     setShowAddModal(false);
   };
 
+  const openPaySupplierModal = (s: Supplier) => {
+    setPayError(null);
+    setPayingSupplier(s);
+    setPayAmount(s.currentBalance > 0 ? s.currentBalance : 0);
+    setPayMethod('Bank');
+    setPayNarration('');
+  };
+
   const handleRecordPayment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSupplier || payAmount <= 0) return;
+    if (!payingSupplier) return;
+    if (!payAmount || payAmount <= 0) {
+      setPayError('Please enter a valid payment amount greater than 0.');
+      return;
+    }
 
     createVoucher({
       voucherNumber: `PV-${Date.now().toString().slice(-4)}`,
       voucherType: 'Payment Voucher',
       date: new Date().toISOString().split('T')[0],
       partyType: 'Supplier',
-      partyId: selectedSupplier.id,
-      partyName: selectedSupplier.companyName,
+      partyId: payingSupplier.id,
+      partyName: payingSupplier.companyName,
       amount: payAmount,
       paymentMethod: payMethod,
-      narration: payNarration || `Payment to ${selectedSupplier.companyName} via ${payMethod}`,
+      narration: payNarration.trim() || `Payment to ${payingSupplier.companyName} via ${payMethod}`,
       entries: [
         {
           accountId: 'ACC-201',
@@ -113,18 +137,27 @@ export const SuppliersView: React.FC = () => {
           credit: 0
         },
         {
-          accountId: payMethod === 'Bank' ? 'ACC-102' : 'ACC-101',
-          accountName: payMethod === 'Bank' ? 'Meezan Bank - Current A/C' : 'Cash in Hand (Showroom Drawer)',
+          accountId: payMethod === 'Cash' ? 'ACC-101' : 'ACC-102',
+          accountName: payMethod === 'Cash' ? 'Cash in Hand (Showroom Drawer)' : 'Meezan Bank - Current A/C',
           debit: 0,
           credit: payAmount
         }
       ]
     });
 
-    setSuppliers([...getSuppliers()]);
-    setShowPayModal(false);
+    const refreshed = [...getSuppliers()];
+    setSuppliers(refreshed);
+    if (selectedSupplier?.id === payingSupplier.id) {
+      setSelectedSupplier(refreshed.find(s => s.id === payingSupplier.id) || null);
+    }
+    setNotice({
+      type: 'success',
+      text: `Recorded ₨ ${payAmount.toLocaleString()} ${payMethod} payment to ${payingSupplier.companyName}.`,
+    });
+    setPayingSupplier(null);
     setPayAmount(0);
     setPayNarration('');
+    setPayError(null);
   };
 
   const filteredSuppliers = suppliers.filter(s =>
@@ -155,12 +188,38 @@ export const SuppliersView: React.FC = () => {
 
         <button
           onClick={openAddSupplierModal}
-          className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-98 shrink-0"
+          className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-98 shrink-0 whitespace-nowrap"
         >
           <Plus className="h-4 w-4" />
           <span>Add New Supplier</span>
         </button>
       </div>
+
+      {notice && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+            notice.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {notice.type === 'error' ? (
+              <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+            ) : (
+              <CheckCircle className="h-4 w-4 text-emerald-600 shrink-0" />
+            )}
+            <span className="font-medium">{notice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-slate-400 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -235,14 +294,14 @@ export const SuppliersView: React.FC = () => {
                         <span>Edit</span>
                       </button>
                       <button
-                        onClick={() => { setSelectedSupplier(s); setPayAmount(Math.min(s.currentBalance, 100000)); setShowPayModal(true); }}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-semibold text-[11px]"
+                        onClick={() => openPaySupplierModal(s)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-semibold text-[11px] whitespace-nowrap"
                       >
                         Pay Vendor
                       </button>
                       <button
                         onClick={() => setSelectedSupplier(s)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-[11px]"
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-[11px] whitespace-nowrap"
                       >
                         Ledger
                       </button>
@@ -367,27 +426,54 @@ export const SuppliersView: React.FC = () => {
       )}
 
       {/* Pay Supplier Modal */}
-      {showPayModal && selectedSupplier && (
+      {payingSupplier && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">Record Vendor Payment Voucher</h3>
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-              <p className="font-bold text-slate-900">{selectedSupplier.companyName}</p>
-              <p className="text-rose-700 font-mono font-bold mt-1">
-                Outstanding Balance: ₨ {selectedSupplier.currentBalance.toLocaleString()}
-              </p>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Record Vendor Payment Voucher</h3>
+              <button
+                type="button"
+                onClick={() => { setPayingSupplier(null); setPayError(null); }}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-slate-900">{payingSupplier.companyName}</p>
+                <p className="text-rose-700 font-mono font-bold tabular-nums mt-1">
+                  Outstanding Balance: ₨ {payingSupplier.currentBalance.toLocaleString()}
+                </p>
+              </div>
+              {payingSupplier.currentBalance > 0 && (
+                <button
+                  type="button"
+                  onClick={() => { setPayAmount(payingSupplier.currentBalance); setPayError(null); }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-700 whitespace-nowrap"
+                >
+                  Fill Full Balance
+                </button>
+              )}
             </div>
 
-            <form onSubmit={handleRecordPayment} className="space-y-3 text-xs">
+            {payError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                <span>{payError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleRecordPayment} noValidate className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-700 font-semibold mb-1">Payment Amount (₨) *</label>
+                <label className="block text-slate-700 font-semibold mb-1">Payment Amount (₨)</label>
                 <input
                   type="number"
                   min={1}
-                  required
                   value={payAmount || ''}
-                  onChange={e => setPayAmount(Number(e.target.value))}
-                  className="w-full rounded-xl border border-slate-200 p-2.5 font-mono text-sm font-bold"
+                  onChange={e => { setPayAmount(Number(e.target.value)); if (payError) setPayError(null); }}
+                  placeholder="Enter amount paid to vendor"
+                  className="w-full rounded-xl border border-slate-200 p-2.5 font-mono text-sm font-bold tabular-nums"
                 />
               </div>
 
@@ -395,11 +481,12 @@ export const SuppliersView: React.FC = () => {
                 <label className="block text-slate-700 font-semibold mb-1">Payment Account</label>
                 <select
                   value={payMethod}
-                  onChange={e => setPayMethod(e.target.value as any)}
+                  onChange={e => setPayMethod(e.target.value as 'Cash' | 'Bank' | 'Cheque')}
                   className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
                 >
                   <option value="Bank">Meezan Bank - Current A/C (Online Transfer)</option>
                   <option value="Cash">Cash Drawer</option>
+                  <option value="Cheque">Bank Cheque (Meezan Bank)</option>
                 </select>
               </div>
 
@@ -417,7 +504,7 @@ export const SuppliersView: React.FC = () => {
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowPayModal(false)}
+                  onClick={() => { setPayingSupplier(null); setPayError(null); }}
                   className="flex-1 rounded-xl border border-slate-200 py-2.5 font-medium text-slate-600 hover:bg-slate-50"
                 >
                   Cancel
@@ -435,19 +522,30 @@ export const SuppliersView: React.FC = () => {
       )}
 
       {/* Supplier Ledger Modal */}
-      {selectedSupplier && !showPayModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+      {selectedSupplier && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   Supplier Ledger: {selectedSupplier.companyName}
                 </h3>
-                <p className="text-xs text-slate-500 font-mono">NTN: {selectedSupplier.ntn || 'N/A'}</p>
+                <p className="text-xs text-slate-500 font-mono">
+                  NTN: {selectedSupplier.ntn || 'N/A'} • Payable Balance: ₨ {selectedSupplier.currentBalance.toLocaleString()}
+                </p>
               </div>
-              <button onClick={() => setSelectedSupplier(null)} className="text-slate-400 hover:text-slate-600">
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openPaySupplierModal(selectedSupplier)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs whitespace-nowrap"
+                >
+                  Pay Vendor
+                </button>
+                <button onClick={() => setSelectedSupplier(null)} className="text-slate-400 hover:text-slate-600">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
