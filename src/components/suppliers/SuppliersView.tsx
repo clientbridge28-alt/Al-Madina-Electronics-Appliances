@@ -65,14 +65,16 @@ export const SuppliersView: React.FC = () => {
 
   const handleSaveSupplier = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!companyName.trim() || !phone.trim()) return;
+    const suffix = Date.now().toString().slice(-4);
+    const resolvedCompany = companyName.trim() || contactPerson.trim() || phone.trim() || `Dealer ${suffix}`;
+    const resolvedPhone = phone.trim() || '0300-0000000';
 
     const payload: Supplier = {
       ...(editingSupplier || {}),
-      id: editingSupplier ? editingSupplier.id : `SUP-${Date.now().toString().slice(-4)}`,
-      companyName: companyName.trim(),
+      id: editingSupplier ? editingSupplier.id : `SUP-${suffix}`,
+      companyName: resolvedCompany,
       contactPerson: contactPerson.trim(),
-      phone: phone.trim(),
+      phone: resolvedPhone,
       email: email.trim(),
       address: address.trim(),
       city: city.trim() || 'Lahore',
@@ -265,21 +267,20 @@ export const SuppliersView: React.FC = () => {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveSupplier} className="space-y-3 text-xs">
+            <form onSubmit={handleSaveSupplier} noValidate className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-700 font-semibold mb-1">Company / Brand Name *</label>
+                <label className="block text-slate-700 font-semibold mb-1">Company / Brand Name</label>
                 <input
                   type="text"
-                  required
                   value={companyName}
                   onChange={e => setCompanyName(e.target.value)}
-                  placeholder="e.g. Kenwood Home Appliances Ltd"
+                  placeholder="e.g. Kenwood Home Appliances Ltd (optional)"
                   className="w-full rounded-xl border border-slate-200 p-2.5 focus:outline-none focus:border-blue-600"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-700 font-semibold mb-1">Contact Person & Title</label>
+                <label className="block text-slate-700 font-semibold mb-1">Contact Person &amp; Title</label>
                 <input
                   type="text"
                   value={contactPerson}
@@ -291,13 +292,12 @@ export const SuppliersView: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Mobile Phone *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">Mobile Phone</label>
                   <input
                     type="text"
-                    required
                     value={phone}
                     onChange={e => setPhone(e.target.value)}
-                    placeholder="0300-1234567"
+                    placeholder="0300-1234567 (optional)"
                     className="w-full rounded-xl border border-slate-200 p-2.5"
                   />
                 </div>

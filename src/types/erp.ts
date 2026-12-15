@@ -352,6 +352,20 @@ export interface InstallmentScheduleItem {
   receiptNo?: string;
 }
 
+export interface InstallmentItem {
+  productId: string;
+  productName: string;
+  modelNumber?: string;
+  quantity: number;
+  unitPrice: number;
+  costPrice?: number;
+  total: number;
+  selectedSerial?: string;
+  engineNumber?: string;
+  chassisNumber?: string;
+  registrationNumber?: string;
+}
+
 export interface InstallmentAccount {
   id: string;
   accountNumber: string;
@@ -369,6 +383,8 @@ export interface InstallmentAccount {
   engineNumber?: string;
   chassisNumber?: string;
   registrationNumber?: string;
+  items?: InstallmentItem[];
+  stockDeducted?: boolean;
   salesInvoiceNo: string;
   cashPrice: number;
   installmentPrice?: number;
@@ -640,3 +656,33 @@ export interface CashFlowReport {
   netCashChange: number;
   endingCashAndBank: number;
 }
+
+export type FormSubmissionType = 'Sale Invoice' | 'Wholesale' | 'Installment';
+export type FormCompletionStatus = 'Complete' | 'Partial';
+
+export interface FormSubmissionRecord {
+  id: string;
+  orgId?: string;
+  createdByUid?: string;
+  formType: FormSubmissionType;
+  refNumber: string;
+  date: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM
+  submittedAt: string; // ISO timestamp
+  updatedAt?: string;
+  completionStatus: FormCompletionStatus;
+  missingFields: string[];
+  customerName: string;
+  customerPhone?: string;
+  productSummary: string;
+  itemCount: number;
+  totalAmount: number;
+  paidAmount: number;
+  balanceAmount: number;
+  paymentMethod?: string;
+  notes?: string;
+  linkedRecordId?: string;
+  createdBy: string;
+  rawPayload?: Record<string, any>;
+}
+

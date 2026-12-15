@@ -6,7 +6,7 @@ import { GlobalSearchModal } from './components/layout/GlobalSearchModal';
 import { AiAssistantModal } from './components/common/AiAssistantModal';
 
 import { DashboardView } from './components/dashboard/DashboardView';
-import { POSBillingView } from './components/pos/POSBillingView';
+import { POSBillingView, ThreeFormMode } from './components/pos/POSBillingView';
 import { InventoryView } from './components/inventory/InventoryView';
 import { PurchasesView } from './components/purchases/PurchasesView';
 import { InstallmentsView } from './components/installments/InstallmentsView';
@@ -16,7 +16,6 @@ import { AttendanceView } from './components/attendance/AttendanceView';
 import { TasksView } from './components/tasks/TasksView';
 import { VisitorsView } from './components/visitors/VisitorsView';
 import { AccountingView } from './components/accounting/AccountingView';
-import { LedgersView } from './components/ledgers/LedgersView';
 import { ChequesView } from './components/cheques/ChequesView';
 import { ReportsView } from './components/reports/ReportsView';
 import { TargetsView } from './components/targets/TargetsView';
@@ -26,13 +25,16 @@ import { SuperAdminView } from './components/admin/SuperAdminView';
 
 import {
   subscribeToDatabase, checkInVisitor, markStaffCheckIn, getEmployees,
-  getLastCloudSyncError, clearLastCloudSyncError
+  getLastCloudSyncError, clearLastCloudSyncError, hydrateMonthlyFormsFromStorage,
+  hydrateOracleMigrationFromStorage
 } from './services/storage';
 import { useAuth } from './context/AuthContext';
 
 export default function App() {
   useAuth();
   const [currentModule, setCurrentModule] = useState<string>('dashboard');
+  const [posFormMode, setPosFormMode] = useState<ThreeFormMode>('Sale Invoice');
+  const [posFormTick, setPosFormTick] = useState<number>(0);
   const [showSearchModal, setShowSearchModal] = useState<boolean>(false);
   const [showAiModal, setShowAiModal] = useState<boolean>(false);
   const [, setDbVersion] = useState<number>(0);
@@ -46,6 +48,8 @@ export default function App() {
   const [selectedEmpId, setSelectedEmpId] = useState('');
 
   useEffect(() => {
+    void hydrateMonthlyFormsFromStorage();
+    void hydrateOracleMigrationFromStorage();
     const unsubscribe = subscribeToDatabase(() => {
       setDbVersion(v => v + 1);
     });
@@ -146,12 +150,23 @@ export default function App() {
               {currentModule === 'dashboard' && (
                 <DashboardView
                   onNavigate={handleNavigate}
-                  onOpenQuickSale={() => setCurrentModule('pos')}
+                  onOpenQuickSale={() => {
+                    setPosFormMode('Sale Invoice');
+                    setPosFormTick(t => t + 1);
+                    setCurrentModule('pos');
+                  }}
+                  onOpenFormMode={(mode) => {
+                    setPosFormMode(mode);
+                    setPosFormTick(t => t + 1);
+                    setCurrentModule('pos');
+                  }}
                   onOpenQuickVisitor={() => setShowQuickVisitor(true)}
                 />
               )}
 
-              {currentModule === 'pos' && <POSBillingView />}
+              {currentModule === 'pos' && (
+                <POSBillingView initialFormMode={posFormMode} formModeTick={posFormTick} />
+              )}
               {currentModule === 'inventory' && <InventoryView />}
               {currentModule === 'purchases' && <PurchasesView />}
               {currentModule === 'installments' && <InstallmentsView />}
@@ -161,11 +176,11 @@ export default function App() {
               {currentModule === 'tasks' && <TasksView />}
               {currentModule === 'visitors' && <VisitorsView />}
               {currentModule === 'accounting' && <AccountingView />}
-              {currentModule === 'ledgers' && <LedgersView />}
+              {currentModule === 'ledgers' && <AccountingView initialTab="Ledgers" />}
               {currentModule === 'cheques' && <ChequesView />}
               {currentModule === 'reports' && <ReportsView />}
               {currentModule === 'targets' && <TargetsView />}
-              {currentModule === 'audit' && <AuditBackupView />}
+              {currentModule === 'audit' && <AuditBackupView onNavigate={handleNavigate} />}
               {currentModule === 'settings' && <SettingsView />}
               {currentModule === 'admin' && <SuperAdminView />}
             </>

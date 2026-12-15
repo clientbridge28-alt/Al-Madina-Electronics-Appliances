@@ -30,6 +30,8 @@ export const PurchasesView: React.FC = () => {
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [expandedUnitRows, setExpandedUnitRows] = useState<Record<number, boolean>>({});
+  const [unitRowLimits, setUnitRowLimits] = useState<Record<number, number>>({});
+  const [bulkUnitsRaw, setBulkUnitsRaw] = useState<Record<number, string>>({});
 
   // Quick Supplier Form (Add or Edit)
   const [editingQuickSupplier, setEditingQuickSupplier] = useState<Supplier | null>(null);
@@ -45,7 +47,7 @@ export const PurchasesView: React.FC = () => {
   const [returnRemarks, setReturnRemarks] = useState('');
   const [returnItems, setReturnItems] = useState<PurchaseReturnItem[]>([]);
 
-  // Form state (NextERP Screenshot style)
+  // Form state
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split('T')[0]);
   const [warehouse, setWarehouse] = useState('Main Showroom Floor');
@@ -61,11 +63,11 @@ export const PurchasesView: React.FC = () => {
       productName: products[0]?.name || '',
       brand: products[0]?.brand || '',
       modelNumber: products[0]?.modelNumber || '',
-      quantity: 5,
+      quantity: 1,
       purchasePrice: products[0]?.purchasePrice || 0,
-      total: (products[0]?.purchasePrice || 0) * 5,
+      total: products[0]?.purchasePrice || 0,
       serialNumbers: [],
-      unitDetails: Array.from({ length: 5 }, () => ({ serialNumber: '', engineNumber: '', chassisNumber: '', registrationNumber: '' })),
+      unitDetails: [],
     }
   ]);
 
@@ -78,7 +80,7 @@ export const PurchasesView: React.FC = () => {
   useEffect(() => {
     if (products.length > 0 && items.length === 1 && !items[0].productId) {
       const p = products[0];
-      const q = items[0].quantity || 5;
+      const q = Math.max(1, items[0].quantity || 1);
       setItems([
         {
           productId: p.id,
@@ -89,12 +91,7 @@ export const PurchasesView: React.FC = () => {
           purchasePrice: p.purchasePrice,
           total: p.purchasePrice * q,
           serialNumbers: [],
-          unitDetails: Array.from({ length: q }, () => ({
-            serialNumber: '',
-            engineNumber: '',
-            chassisNumber: '',
-            registrationNumber: '',
-          })),
+          unitDetails: [],
         },
       ]);
     }
@@ -107,13 +104,13 @@ export const PurchasesView: React.FC = () => {
   const remainingBalance = Math.max(0, grandTotal - effectivePaidAmount);
   const selectedSupplierObj = suppliers.find(s => s.id === supplierId) || null;
 
-  const resizeUnitDetails = (existing: PurchaseUnitDetail[] | undefined, qty: number): PurchaseUnitDetail[] => {
-    const capped = Math.max(1, Math.min(50, qty));
+  const resizeUnitDetails = (existing: PurchaseUnitDetail[] | undefined, count: number): PurchaseUnitDetail[] => {
+    const safeCount = Math.max(1, Math.round(count || 1));
     const current = existing ? [...existing] : [];
-    while (current.length < capped) {
+    while (current.length < safeCount) {
       current.push({ serialNumber: '', engineNumber: '', chassisNumber: '', registrationNumber: '' });
     }
-    return current.slice(0, capped);
+    return current.slice(0, safeCount);
   };
 
   const handleAddItemRow = () => {
@@ -148,10 +145,8 @@ export const PurchasesView: React.FC = () => {
           target.brand = prod.brand;
           target.modelNumber = prod.modelNumber;
           target.purchasePrice = prod.purchasePrice;
-          target.total = prod.purchasePrice * target.quantity;
-          target.unitDetails = resizeUnitDetails(target.unitDetails, target.quantity);
+          target.total = prod.purchasePrice * Math.max(1, target.quantity || 1);
           const isVehicleOrTracked =
-            prod.hasSerialTracking ||
             /bike|motorcycle|70cc|125cc|150cc|unique|honda|cd|scooter|vehicle/i.test(
               `${prod.category} ${prod.name} ${prod.brand}`
             );
@@ -160,14 +155,13 @@ export const PurchasesView: React.FC = () => {
           }
         }
       } else if (field === 'quantity') {
-        const q = Math.max(1, Number(val) || 1);
-        target.quantity = q;
-        target.total = q * target.purchasePrice;
-        target.unitDetails = resizeUnitDetails(target.unitDetails, q);
+        const parsed = Math.max(0, Math.round(Number(val) || 0));
+        target.quantity = parsed;
+        target.total = Math.max(1, parsed) * target.purchasePrice;
       } else if (field === 'purchasePrice') {
         const p = Math.max(0, Number(val) || 0);
         target.purchasePrice = p;
-        target.total = p * target.quantity;
+        target.total = p * Math.max(1, target.quantity || 1);
       } else if (field === 'serialsRaw') {
         const parsed = (val as string).split(',').map(s => s.trim()).filter(Boolean);
         target.serialNumbers = parsed;
@@ -183,6 +177,36 @@ export const PurchasesView: React.FC = () => {
     });
   };
 
+  const handleApplyBulkUnits = (itemIdx: number, rawText: string) => {
+    setBulkUnitsRaw(prev => ({ ...prev, [itemIdx]: rawText }));
+    const lines = rawText
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+
+    setItems(prev => {
+      const copy = [...prev];
+      const target = { ...copy[itemIdx] };
+      const parsedDetails: PurchaseUnitDetail[] = lines.map((line, idx) => {
+        const parts = line.split(/[,\t|/]+/).map(s => s.trim());
+        const engineNumber = parts[0] || '';
+        const chassisNumber = parts[1] || '';
+        const registrationNumber = parts[2] || '';
+        const serialNumber = parts[3] || engineNumber || chassisNumber || `UNIT-${idx + 1}`;
+        return { serialNumber, engineNumber, chassisNumber, registrationNumber };
+      });
+      target.unitDetails = parsedDetails;
+      target.serialNumbers = parsedDetails.map(d => (d.serialNumber || '').trim()).filter(Boolean);
+      if (parsedDetails.length > target.quantity) {
+        target.quantity = parsedDetails.length;
+        target.total = target.quantity * target.purchasePrice;
+      }
+      copy[itemIdx] = target;
+      return copy;
+    });
+  };
+
   const handleUpdateUnitDetail = (
     itemIdx: number,
     unitIdx: number,
@@ -192,10 +216,13 @@ export const PurchasesView: React.FC = () => {
     setItems(prev => {
       const copy = [...prev];
       const target = { ...copy[itemIdx] };
-      const details = resizeUnitDetails(target.unitDetails, target.quantity);
+      const requiredLen = Math.max(unitIdx + 1, Math.min(Math.max(1, target.quantity), Math.max(unitIdx + 1, target.unitDetails?.length || 1)));
+      const details = resizeUnitDetails(target.unitDetails, requiredLen);
       details[unitIdx] = { ...details[unitIdx], [field]: val };
       target.unitDetails = details;
-      target.serialNumbers = details.map(d => (d.serialNumber || '').trim()).filter(Boolean);
+      target.serialNumbers = details
+        .map(d => (d.serialNumber || d.engineNumber || d.chassisNumber || '').trim())
+        .filter(Boolean);
       copy[itemIdx] = target;
       return copy;
     });
@@ -228,13 +255,14 @@ export const PurchasesView: React.FC = () => {
 
   const handleCreateQuickSupplier = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quickSuppCompany.trim() || !quickSuppPhone.trim()) return;
+    const cleanCompany = quickSuppCompany.trim() || quickSuppContact.trim() || `Vendor ${Date.now().toString().slice(-4)}`;
+    const cleanPhone = quickSuppPhone.trim() || 'N/A';
     const savedSupp: Supplier = {
       ...(editingQuickSupplier || {}),
       id: editingQuickSupplier ? editingQuickSupplier.id : `SUPP-${Date.now().toString().slice(-4)}`,
-      companyName: quickSuppCompany.trim(),
-      contactPerson: quickSuppContact.trim() || quickSuppCompany.trim(),
-      phone: quickSuppPhone.trim(),
+      companyName: cleanCompany,
+      contactPerson: quickSuppContact.trim() || cleanCompany,
+      phone: cleanPhone,
       address: quickSuppAddress.trim() || quickSuppCity.trim() || 'Lahore',
       city: quickSuppCity.trim() || 'Lahore',
       openingBalance: editingQuickSupplier ? editingQuickSupplier.openingBalance : 0,
@@ -255,18 +283,43 @@ export const PurchasesView: React.FC = () => {
   const handleSavePurchase = (e: React.FormEvent) => {
     e.preventDefault();
     setModalError(null);
-    const supp = suppliers.find(s => s.id === supplierId);
+    let supp = suppliers.find(s => s.id === supplierId);
     if (!supp) {
-      setModalError('Please select or create a supplier before saving a purchase invoice.');
+      if (suppliers.length > 0) {
+        supp = suppliers[0];
+      } else {
+        const autoSupp: Supplier = {
+          id: `SUPP-${Date.now().toString().slice(-4)}`,
+          companyName: 'General Vendor',
+          contactPerson: 'General Vendor',
+          phone: 'N/A',
+          address: settings.city || 'Lahore',
+          city: settings.city || 'Lahore',
+          openingBalance: 0,
+          currentBalance: 0,
+          paymentTerms: 'Cash / Credit',
+          createdAt: new Date().toISOString().split('T')[0],
+        };
+        saveSupplier(autoSupp);
+        supp = autoSupp;
+      }
+    }
+
+    const validRows = items.filter(it => Boolean(it.productId));
+    if (validRows.length === 0) {
+      setModalError('Please add at least one product from your Catalog first.');
       return;
     }
 
     const invNum = `${settings.purchasePrefix}${Date.now().toString().slice(-4)}`;
+    const safeDate = invoiceDate || new Date().toISOString().split('T')[0];
 
     try {
-      const sanitizedItems: PurchaseItem[] = items.map(it => {
+      const sanitizedItems: PurchaseItem[] = validRows.map(it => {
+        const safeQty = Math.max(1, Math.round(Number(it.quantity) || 1));
+        const safeCost = Math.max(0, Number(it.purchasePrice) || 0);
         const cleanDetails = (it.unitDetails || [])
-          .slice(0, it.quantity)
+          .slice(0, safeQty)
           .filter(
             u =>
               Boolean(u.serialNumber?.trim()) ||
@@ -275,14 +328,22 @@ export const PurchasesView: React.FC = () => {
               Boolean(u.registrationNumber?.trim())
           );
         const cleanSerials = cleanDetails.length > 0
-          ? cleanDetails.map(d => (d.serialNumber || '').trim()).filter(Boolean)
+          ? cleanDetails.map(d => (d.serialNumber || d.engineNumber || d.chassisNumber || '').trim()).filter(Boolean)
           : (it.serialNumbers || []);
         return {
           ...it,
+          quantity: safeQty,
+          purchasePrice: safeCost,
+          total: safeQty * safeCost,
           serialNumbers: cleanSerials,
           ...(cleanDetails.length > 0 ? { unitDetails: cleanDetails } : {}),
         };
       });
+
+      const computedSubTotal = sanitizedItems.reduce((sum, i) => sum + i.total, 0);
+      const computedGrandTotal = computedSubTotal + Number(freightCharges || 0);
+      const computedPaid = paymentMethod === 'Credit' ? 0 : Math.min(computedGrandTotal, Math.max(0, Number(paidAmount || 0)));
+      const computedBal = Math.max(0, computedGrandTotal - computedPaid);
 
       createPurchaseInvoice({
         invoiceNumber: invNum,
@@ -290,15 +351,15 @@ export const PurchasesView: React.FC = () => {
         supplierName: supp.companyName,
         supplierPhone: supp.phone,
         supplierAddress: supp.address,
-        date: invoiceDate,
+        date: safeDate,
         items: sanitizedItems,
-        subTotal,
+        subTotal: computedSubTotal,
         discount: 0,
         tax: 0,
         freightCharges: Number(freightCharges || 0),
-        grandTotal,
-        paidAmount: effectivePaidAmount,
-        remainingBalance,
+        grandTotal: computedGrandTotal,
+        paidAmount: computedPaid,
+        remainingBalance: computedBal,
         paymentMethod,
         status: 'Received',
         notes
@@ -309,9 +370,11 @@ export const PurchasesView: React.FC = () => {
       setFreightCharges(0);
       setNotes('');
       setExpandedUnitRows({});
+      setUnitRowLimits({});
+      setBulkUnitsRaw({});
       setNotice({
         type: 'success',
-        text: `Purchase Invoice #${invNum} posted (${paymentMethod === 'Credit' || remainingBalance > 0 ? `Payable: ₨ ${remainingBalance.toLocaleString()}` : 'Paid in Full'}). Stock & accounts updated.`,
+        text: `Purchase Invoice #${invNum} posted (${paymentMethod === 'Credit' || computedBal > 0 ? `Vendor Payable: ₨ ${computedBal.toLocaleString()}` : 'Paid in Full'}). Stock & vendor ledger updated.`,
       });
     } catch (err: any) {
       setModalError(err?.message || 'Could not post purchase invoice.');
@@ -615,11 +678,11 @@ export const PurchasesView: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleSavePurchase} className="space-y-4 text-xs">
+            <form onSubmit={handleSavePurchase} noValidate className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-700 font-semibold">Supplier *</label>
+                    <label className="text-slate-700 font-semibold">Vendor / Supplier</label>
                     <div className="flex items-center gap-2">
                       {selectedSupplierObj && (
                         <button
@@ -636,7 +699,7 @@ export const PurchasesView: React.FC = () => {
                         onClick={openQuickSupplierAdd}
                         className="text-blue-600 hover:underline font-bold text-[11px]"
                       >
-                        + Quick Supplier
+                        + Quick Vendor
                       </button>
                     </div>
                   </div>
@@ -645,7 +708,7 @@ export const PurchasesView: React.FC = () => {
                     onChange={e => setSupplierId(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-white p-2.5 focus:outline-none focus:border-blue-600"
                   >
-                    <option value="">{suppliers.length === 0 ? 'No suppliers found' : 'Select Supplier...'}</option>
+                    <option value="">{suppliers.length === 0 ? 'General Vendor (Auto)' : 'Select Vendor...'}</option>
                     {suppliers.map(s => (
                       <option key={s.id} value={s.id}>{s.companyName}</option>
                     ))}
@@ -653,10 +716,9 @@ export const PurchasesView: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Invoice Date *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">Invoice Date</label>
                   <input
                     type="date"
-                    required
                     value={invoiceDate}
                     onChange={e => setInvoiceDate(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 p-2.5 focus:outline-none focus:border-blue-600"
@@ -709,7 +771,9 @@ export const PurchasesView: React.FC = () => {
                 <div className="p-3 space-y-3">
                   {items.map((item, idx) => {
                     const isUnitsExpanded = Boolean(expandedUnitRows[idx]);
-                    const unitRows = resizeUnitDetails(item.unitDetails, item.quantity);
+                    const safeQty = Math.max(1, item.quantity || 1);
+                    const rowLimit = Math.min(safeQty, unitRowLimits[idx] || 25);
+                    const unitRows = isUnitsExpanded ? resizeUnitDetails(item.unitDetails, rowLimit) : [];
 
                     return (
                     <div key={idx} className="p-3 rounded-xl bg-slate-50/60 border border-slate-200 space-y-2">
@@ -729,24 +793,26 @@ export const PurchasesView: React.FC = () => {
                         </div>
 
                         <div>
-                          <label className="block text-[10px] text-slate-500 font-bold uppercase mb-0.5">Quantity</label>
+                          <label className="block text-[10px] text-slate-500 font-bold uppercase mb-0.5">Quantity (No Limit)</label>
                           <input
                             type="number"
                             min={1}
-                            value={item.quantity}
+                            value={item.quantity === 0 ? '' : item.quantity}
+                            placeholder="1, 50, 1000..."
                             onChange={e => handleUpdateItem(idx, 'quantity', e.target.value)}
-                            className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-mono font-bold"
+                            className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-mono font-bold tabular-nums"
                           />
                         </div>
 
                         <div>
-                          <label className="block text-[10px] text-slate-500 font-bold uppercase mb-0.5">Cost/Unit (₨)</label>
+                          <label className="block text-[10px] text-slate-500 font-bold uppercase mb-0.5">Purchase Rate (₨)</label>
                           <input
                             type="number"
                             min={0}
-                            value={item.purchasePrice}
+                            value={item.purchasePrice || ''}
+                            placeholder="0"
                             onChange={e => handleUpdateItem(idx, 'purchasePrice', e.target.value)}
-                            className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-mono font-bold"
+                            className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-mono font-bold tabular-nums"
                           />
                         </div>
                       </div>
@@ -755,19 +821,19 @@ export const PurchasesView: React.FC = () => {
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/50">
                         <input
                           type="text"
-                          placeholder="Quick Serials (comma-separated, e.g. HR-01, HR-02...)"
+                          placeholder="Quick Serials (comma-separated, optional)"
                           onChange={e => handleUpdateItem(idx, 'serialsRaw', e.target.value)}
                           className="flex-1 min-w-[200px] rounded-lg border border-slate-200 bg-white p-1.5 text-xs font-mono"
                         />
                         <button
                           type="button"
                           onClick={() => setExpandedUnitRows(prev => ({ ...prev, [idx]: !prev[idx] }))}
-                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 text-[11px] font-bold text-indigo-800"
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 text-[11px] font-bold text-indigo-800 whitespace-nowrap"
                         >
                           {isUnitsExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                          <span>Engine / Chassis / Reg # ({Math.min(50, item.quantity)} units)</span>
+                          <span>Engine / Chassis / Reg # ({safeQty} units)</span>
                         </button>
-                        <span className="font-mono font-bold text-slate-900 text-xs shrink-0">
+                        <span className="font-mono font-bold text-slate-900 text-xs shrink-0 tabular-nums">
                           Total: ₨ {item.total.toLocaleString()}
                         </span>
                         {items.length > 1 && (
@@ -781,26 +847,37 @@ export const PurchasesView: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Expandable Per-Unit Engine, Chassis, Reg #, Serial Table */}
+                      {/* Expandable Per-Unit Engine, Chassis, Reg #, Serial Table + Bulk Paste */}
                       {isUnitsExpanded && (
-                        <div className="mt-2 rounded-xl border border-indigo-200 bg-white p-2.5 space-y-2">
-                          <div className="flex items-center justify-between text-[10px] font-bold uppercase text-indigo-800">
-                            <span>Per-Unit Vehicle / Appliance Identifiers ({unitRows.length} rows)</span>
-                            {item.quantity > 50 && (
-                              <span className="text-amber-700 font-normal">Showing first 50 unit rows</span>
+                        <div className="mt-2 rounded-xl border border-indigo-200 bg-white p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold uppercase text-indigo-800">
+                            <span>Motorcycles / Serialized Units — Engine # &amp; Chassis # ({unitRows.length} of {safeQty} shown)</span>
+                            {rowLimit < safeQty && (
+                              <button
+                                type="button"
+                                onClick={() => setUnitRowLimits(prev => ({ ...prev, [idx]: Math.min(safeQty, rowLimit + 25) }))}
+                                className="rounded-md bg-indigo-100 hover:bg-indigo-200 px-2 py-0.5 text-[10px] font-bold text-indigo-900"
+                              >
+                                + Show Next 25 Rows
+                              </button>
                             )}
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                              Fast Bulk Paste (one bike per line: Engine #, Chassis #, Reg #):
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={bulkUnitsRaw[idx] || ''}
+                              onChange={e => handleApplyBulkUnits(idx, e.target.value)}
+                              placeholder={'ENG-1001, CHS-2001\nENG-1002, CHS-2002'}
+                              className="w-full rounded-lg border border-slate-200 p-1.5 text-[11px] font-mono focus:outline-none focus:border-indigo-500"
+                            />
                           </div>
                           <div className="max-h-56 overflow-y-auto space-y-1.5">
                             {unitRows.map((u, uIdx) => (
                               <div key={uIdx} className="grid grid-cols-1 sm:grid-cols-9 gap-1.5 items-center text-[11px]">
                                 <span className="font-mono font-bold text-slate-500 sm:col-span-1">#{uIdx + 1}</span>
-                                <input
-                                  type="text"
-                                  value={u.serialNumber || ''}
-                                  onChange={e => handleUpdateUnitDetail(idx, uIdx, 'serialNumber', e.target.value)}
-                                  placeholder="Serial / IMEI"
-                                  className="sm:col-span-2 rounded-md border border-slate-200 px-2 py-1 font-mono"
-                                />
                                 <input
                                   type="text"
                                   value={u.engineNumber || ''}
@@ -819,7 +896,14 @@ export const PurchasesView: React.FC = () => {
                                   type="text"
                                   value={u.registrationNumber || ''}
                                   onChange={e => handleUpdateUnitDetail(idx, uIdx, 'registrationNumber', e.target.value)}
-                                  placeholder="Reg # (Gaari No)"
+                                  placeholder="Reg # (Optional)"
+                                  className="sm:col-span-2 rounded-md border border-slate-200 px-2 py-1 font-mono"
+                                />
+                                <input
+                                  type="text"
+                                  value={u.serialNumber || ''}
+                                  onChange={e => handleUpdateUnitDetail(idx, uIdx, 'serialNumber', e.target.value)}
+                                  placeholder="Serial / IMEI"
                                   className="sm:col-span-2 rounded-md border border-slate-200 px-2 py-1 font-mono"
                                 />
                               </div>
@@ -837,7 +921,37 @@ export const PurchasesView: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                 <div className="space-y-3">
                   <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Payment Mode *</label>
+                    <label className="block text-slate-700 font-semibold mb-1">Purchase Mode (Cash vs Credit / Udhar)</label>
+                    <div className="grid grid-cols-2 gap-2 mb-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod('Credit');
+                          setPaidAmount(0);
+                        }}
+                        className={`py-2 rounded-xl text-xs font-bold border transition ${
+                          paymentMethod === 'Credit'
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Credit (Udhar)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod('Cash');
+                          setPaidAmount(grandTotal);
+                        }}
+                        className={`py-2 rounded-xl text-xs font-bold border transition ${
+                          paymentMethod !== 'Credit'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Cash / Bank Paid
+                      </button>
+                    </div>
                     <select
                       value={paymentMethod}
                       onChange={e => {
@@ -847,19 +961,19 @@ export const PurchasesView: React.FC = () => {
                       }}
                       className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs font-semibold"
                     >
-                      <option value="Credit">Credit (Udhar - Full Payable, ₨ 0 Paid)</option>
-                      <option value="Bank Transfer">Meezan Bank Online / Transfer</option>
+                      <option value="Credit">Credit (Udhar - Posts to Vendor Ledger)</option>
                       <option value="Cash">Cash Drawer</option>
+                      <option value="Bank Transfer">Meezan Bank Online / Transfer</option>
                       <option value="Cheque">Bank Cheque</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-slate-700 font-medium mb-1">Notes & Supplier Delivery Challan #</label>
+                    <label className="block text-slate-700 font-medium mb-1">Notes &amp; Supplier Delivery Challan #</label>
                     <textarea
-                      rows={3}
+                      rows={2}
                       value={notes}
                       onChange={e => setNotes(e.target.value)}
-                      placeholder="Enter goods receiving notes, freight voucher or transport info..."
+                      placeholder="Enter goods receiving notes or transport info..."
                       className="w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:outline-none focus:border-blue-600"
                     />
                   </div>
@@ -948,15 +1062,14 @@ export const PurchasesView: React.FC = () => {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleCreateQuickSupplier} className="space-y-3 text-xs">
+            <form onSubmit={handleCreateQuickSupplier} noValidate className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Company / Distributor Name *</label>
+                <label className="block font-semibold text-slate-700 mb-1">Vendor / Company Name</label>
                 <input
                   type="text"
-                  required
                   value={quickSuppCompany}
                   onChange={e => setQuickSuppCompany(e.target.value)}
-                  placeholder="e.g. Unique Motorcycles / Haier Lahore"
+                  placeholder="e.g. Unique Motorcycles / Haier Lahore (optional)"
                   className="w-full rounded-xl border border-slate-200 p-2.5"
                 />
               </div>
@@ -972,10 +1085,9 @@ export const PurchasesView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Mobile / Phone *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Mobile / Phone</label>
                   <input
                     type="text"
-                    required
                     value={quickSuppPhone}
                     onChange={e => setQuickSuppPhone(e.target.value)}
                     placeholder="0300-1234567"

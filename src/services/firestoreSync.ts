@@ -65,7 +65,8 @@ export type CloudCollectionName =
   | 'roles'
   | 'sessions'
   | 'securityEvents'
-  | 'adminLoginAudits';
+  | 'adminLoginAudits'
+  | 'formSubmissions';
 
 export interface CloudSyncCallbacks {
   onCollectionUpdate: (name: CloudCollectionName, docs: any[]) => void;
@@ -133,6 +134,7 @@ export function attachPermittedCloudListeners(
   watchOrgCollection('tasks', userCanView(isOwner, permissions, 'tasks'));
   watchOrgCollection('auditLogs', isOwner || userCanView(isOwner, permissions, 'audit'));
   watchOrgCollection('backups', isOwner || userCanView(isOwner, permissions, 'audit'));
+  watchOrgCollection('formSubmissions', userCanView(isOwner, permissions, 'dashboard') || userCanView(isOwner, permissions, 'pos') || userCanView(isOwner, permissions, 'installments'));
 
   if (isOwner) {
     watchOrgCollection('roles', true);

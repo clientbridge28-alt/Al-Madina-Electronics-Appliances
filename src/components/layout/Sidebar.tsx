@@ -42,39 +42,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       group: 'MAIN OPERATIONS',
       items: [
-        { id: 'dashboard', permKey: 'dashboard', label: 'Executive Dashboard', icon: LayoutDashboard },
-        { id: 'pos', permKey: 'pos', label: 'Sales & POS Billing', icon: ShoppingBag, highlight: true },
-        { id: 'inventory', permKey: 'inventory', label: 'Products & Serials', icon: Package, badge: lowStockCount > 0 ? `${lowStockCount} Low` : undefined, badgeColor: 'amber' },
-        { id: 'purchases', permKey: 'purchases', label: 'Purchase Invoices', icon: FileInput },
-        { id: 'installments', permKey: 'installments', label: 'Installments & Recovery', icon: Calendar, badge: overdueCount > 0 ? `${overdueCount} Due` : undefined, badgeColor: 'rose' }
+        { id: 'dashboard', permKey: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'pos', permKey: 'pos', label: 'Sales & Wholesale', icon: ShoppingBag, highlight: true },
+        { id: 'inventory', permKey: 'inventory', label: 'Inventory', icon: Package, badge: lowStockCount > 0 ? `${lowStockCount} Low` : undefined, badgeColor: 'amber' },
+        { id: 'purchases', permKey: 'purchases', label: 'Purchases', icon: FileInput },
+        { id: 'installments', permKey: 'installments', label: 'Installments', icon: Calendar, badge: overdueCount > 0 ? `${overdueCount} Due` : undefined, badgeColor: 'rose' }
       ]
     },
     {
-      group: 'PEOPLE & ENTITIES',
+      group: 'PEOPLE & PARTIES',
       items: [
-        { id: 'customers', permKey: 'customers', label: 'Customers Directory', icon: Users },
-        { id: 'suppliers', permKey: 'suppliers', label: 'Suppliers & Vendors', icon: Truck },
-        { id: 'attendance', permKey: 'attendance', label: 'Staff Attendance', icon: UserCheck },
-        { id: 'tasks', permKey: 'tasks', label: 'Daily Staff Tasks', icon: CheckSquare, badge: pendingTasksCount > 0 ? `${pendingTasksCount} Tasks` : undefined, badgeColor: 'blue' },
-        { id: 'visitors', permKey: 'visitors', label: 'Visitors Register', icon: UserPlus, badge: insideVisitors > 0 ? `${insideVisitors} In` : undefined, badgeColor: 'emerald' }
+        { id: 'customers', permKey: 'customers', label: 'Customers', icon: Users },
+        { id: 'suppliers', permKey: 'suppliers', label: 'Suppliers', icon: Truck },
+        { id: 'attendance', permKey: 'attendance', label: 'Attendance', icon: UserCheck },
+        { id: 'tasks', permKey: 'tasks', label: 'Tasks', icon: CheckSquare, badge: pendingTasksCount > 0 ? `${pendingTasksCount} Tasks` : undefined, badgeColor: 'blue' },
+        { id: 'visitors', permKey: 'visitors', label: 'Visitors', icon: UserPlus, badge: insideVisitors > 0 ? `${insideVisitors} In` : undefined, badgeColor: 'emerald' }
       ]
     },
     {
-      group: 'FINANCE & ACCOUNTS',
+      group: 'FINANCE',
       items: [
-        { id: 'accounting', permKey: 'accounting', label: 'Vouchers & Journals', icon: BookOpen },
-        { id: 'ledgers', permKey: 'ledgers', label: 'Ledgers & Trial Balance', icon: Layers },
-        { id: 'cheques', permKey: 'cheques', label: 'Cheque Management', icon: CreditCard }
+        { id: 'accounting', permKey: 'accounting', label: 'Accounting & Ledgers', icon: BookOpen },
+        { id: 'cheques', permKey: 'cheques', label: 'Cheques', icon: CreditCard }
       ]
     },
     {
-      group: 'ADMIN & ANALYTICS',
+      group: 'REPORTS & ADMIN',
       items: [
-        { id: 'reports', permKey: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
-        { id: 'targets', permKey: 'targets', label: 'Targets & Goals', icon: Target },
-        { id: 'audit', permKey: 'audit', label: 'Audit Trail & Backup', icon: ShieldAlert },
-        { id: 'settings', permKey: 'settings', label: 'Showroom Settings', icon: Settings },
-        { id: 'admin', permKey: 'admin', label: 'Super Admin & Security', icon: ShieldCheck, ownerOnly: true }
+        { id: 'reports', permKey: 'reports', label: 'Reports', icon: BarChart3 },
+        { id: 'targets', permKey: 'targets', label: 'Targets', icon: Target },
+        { id: 'audit', permKey: 'audit', label: 'Audit & Backup', icon: ShieldAlert },
+        { id: 'settings', permKey: 'settings', label: 'Settings', icon: Settings },
+        { id: 'admin', permKey: 'admin', label: 'Admin', icon: ShieldCheck, ownerOnly: true }
       ]
     }
   ];
@@ -116,7 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="space-y-0.5">
                 {visibleItems.map(item => {
                   const Icon = item.icon;
-                  const isActive = currentModule === item.id;
+                  const isActive = currentModule === item.id || (item.id === 'accounting' && currentModule === 'ledgers');
 
                   return (
                     <button

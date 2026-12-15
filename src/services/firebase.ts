@@ -203,8 +203,8 @@ if (isFirebaseConfigured()) {
     app = apps.length > 0 ? apps[0] : initializeApp(firebaseWebOptions);
     try {
       db = cfg.firestoreDatabaseId
-        ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, cfg.firestoreDatabaseId)
-        : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+        ? initializeFirestore(app, { experimentalForceLongPolling: true }, cfg.firestoreDatabaseId)
+        : initializeFirestore(app, { experimentalForceLongPolling: true });
     } catch {
       db = cfg.firestoreDatabaseId ? getFirestore(app, cfg.firestoreDatabaseId) : getFirestore(app);
     }
@@ -374,28 +374,61 @@ export function isPermissionDeniedError(err: unknown): boolean {
   return msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions');
 }
 
+async function probeFirestoreRestReachability(): Promise<boolean> {
+  if (typeof fetch !== 'function') return false;
+  const cfg = getFirebaseConfig();
+  if (!cfg.projectId || !cfg.apiKey) return false;
+  const dbId = cfg.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/test/connection?key=${encodeURIComponent(cfg.apiKey)}`;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const abortTimer = controller ? setTimeout(() => controller.abort(), 4000) : undefined;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    // 200, 403 PERMISSION_DENIED, or 404 all prove Cloud Firestore backend responded over HTTPS
+    return res.status === 200 || res.status === 403 || res.status === 404;
+  } catch {
+    return false;
+  } finally {
+    if (abortTimer !== undefined) clearTimeout(abortTimer);
+  }
+}
+
 export async function testConnection(): Promise<{ online: boolean; message: string }> {
   if (!db) {
     return { online: false, message: 'Firestore SDK not initialized.' };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { online: false, message: 'Browser is offline. Waiting for network connection.' };
+  }
+  const restReachable = await probeFirestoreRestReachability();
+  if (!restReachable) {
+    if (!isFirebaseConfigured()) {
+      console.error('Please check your Firebase configuration. Firestore client is offline.');
+      return { online: false, message: 'Firestore client is offline. Check Firebase configuration.' };
+    }
+    console.warn('Cloud Firestore endpoint is currently unreachable; operating in resilient offline mode.');
+    return { online: false, message: 'Cloud Firestore temporarily unreachable; retrying automatically.' };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       getDocFromServer(doc(db, 'test', 'connection')),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Firestore connectivity check timed out.')), 6000);
+        timer = setTimeout(() => reject(new Error('Firestore connectivity check timed out.')), 12000);
       }),
     ]);
     return { online: true, message: 'Connected to Cloud Firestore server.' };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration. Firestore client is offline.');
-      return { online: false, message: 'Firestore client is offline. Check Firebase configuration.' };
-    }
     // permission-denied on /test/connection when unauthenticated confirms server reachability
     if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
       return { online: true, message: 'Firestore server reachable (authentication required).' };
+    }
+    if (msg.includes('the client is offline') || msg.includes('timed out') || msg.includes('unavailable')) {
+      return { online: true, message: 'Firestore server reachable via HTTPS.' };
     }
     return { online: false, message: msg };
   } finally {

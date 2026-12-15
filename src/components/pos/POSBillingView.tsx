@@ -5,27 +5,37 @@ import {
   Printer, CreditCard, Banknote, ShieldAlert, X, Receipt, Eye, Wallet
 } from 'lucide-react';
 import { 
-  getProducts, getCustomers, getSales, getSalesReturns,
-  createSalesInvoice, createSalesReturn, logAuditAction,
-  saveCustomer, recordCustomerKhataPayment, getCustomerLedgerEntries,
+  getProducts, getCustomers, getSuppliers, getSales, getSalesReturns,
+  createSalesInvoice, createSalesReturn, createInstallmentAccount, logAuditAction,
+  saveCustomer, ensureWholesaleCustomerFromSupplier, recordCustomerKhataPayment, getCustomerLedgerEntries,
+  submitMonthlyFormRecord, getNextSaleSequenceRef,
   getActiveUser, getSettings, subscribeToDatabase 
 } from '../../services/storage';
 import { Product, Customer, SaleItem, SalesInvoice, SalesReturnItem } from '../../types/erp';
 import { InvoicePrintModal } from './InvoicePrintModal';
 import { POSReceiptPrintLayout } from './POSReceiptPrintLayout';
+import { InstallmentPlanBuilder, InstallmentPlanDraftPayload } from '../installments/InstallmentPlanBuilder';
 import { useAuth } from '../../context/AuthContext';
+
+export type ThreeFormMode = 'Sale Invoice' | 'Wholesale' | 'Installment';
 
 interface POSBillingViewProps {
   initialSearchId?: string;
+  initialFormMode?: ThreeFormMode;
+  formModeTick?: number;
 }
 
-export const POSBillingView: React.FC<POSBillingViewProps> = () => {
+export const POSBillingView: React.FC<POSBillingViewProps> = ({
+  initialFormMode = 'Sale Invoice',
+  formModeTick = 0,
+}) => {
   const { isOwner } = useAuth();
   const [, setDbTick] = useState(0);
   useEffect(() => subscribeToDatabase(() => setDbTick(t => t + 1)), []);
 
   const products = getProducts();
   const customers = getCustomers();
+  const suppliers = getSuppliers();
   const salesList = getSales();
   const salesReturns = getSalesReturns();
   const settings = getSettings();
@@ -46,16 +56,13 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
   const [barcodeInput, setBarcodeInput] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
 
-  // Customer state
+  // Customer state (optional manual fields allow partial submission)
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('walk-in');
+  const [manualCustomerName, setManualCustomerName] = useState('');
+  const [manualCustomerPhone, setManualCustomerPhone] = useState('');
   const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
   const [newCustName, setNewCustName] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
-  const [newCustCnic, setNewCustCnic] = useState('');
-  const [newCustAddress, setNewCustAddress] = useState('');
-  const [newCustSector, setNewCustSector] = useState('');
-  const [newCustSubArea, setNewCustSubArea] = useState('');
-  const [newCustType, setNewCustType] = useState<'Retail' | 'Wholesale' | 'Credit'>('Retail');
 
   // Khata Wasooli & Statement modal state
   const [showWasooliModal, setShowWasooliModal] = useState(false);
@@ -65,13 +72,23 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
   const [wasooliNotes, setWasooliNotes] = useState('');
   const [wasooliError, setWasooliError] = useState<string | null>(null);
 
-  // Cart state
+  // Strictly 3 Form Modes: Sale Invoice (Cash Invoice) | Wholesale | Installment
+  const [formMode, setFormMode] = useState<ThreeFormMode>(initialFormMode);
+
+  // Cart & manual partial entry state
   const [cartItems, setCartItems] = useState<SaleItem[]>([]);
+  const [manualItemName, setManualItemName] = useState('');
+  const [manualAmount, setManualAmount] = useState<string>('');
   const [discountAmount, setDiscountAmount] = useState<number>(0);
-  const [saleType, setSaleType] = useState<'Cash' | 'Credit' | 'Wholesale' | 'Installment'>('Cash');
+  const [saleType, setSaleType] = useState<'Cash' | 'Wholesale' | 'Installment'>(
+    initialFormMode === 'Wholesale' ? 'Wholesale' : initialFormMode === 'Installment' ? 'Installment' : 'Cash'
+  );
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Bank Transfer' | 'Card' | 'Cheque'>('Cash');
   const [amountPaid, setAmountPaid] = useState<number>(0);
   const [salesNotes, setSalesNotes] = useState('');
+
+  // External catalog click bridge for unified InstallmentPlanBuilder
+  const [instExternalProduct, setInstExternalProduct] = useState<{ product: Product; tick: number } | null>(null);
 
   // Invoice Print State (Preview modal + dedicated direct print layout)
   const [lastInvoice, setLastInvoice] = useState<SalesInvoice | null>(null);
@@ -82,6 +99,18 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
   useEffect(() => {
     setDirectPrintFormat(settings.printFormat || 'A4');
   }, [settings.printFormat]);
+
+  useEffect(() => {
+    setActiveTab('pos');
+    setFormMode(initialFormMode);
+    setSaleType(
+      initialFormMode === 'Wholesale'
+        ? 'Wholesale'
+        : initialFormMode === 'Installment'
+        ? 'Installment'
+        : 'Cash'
+    );
+  }, [initialFormMode, formModeTick]);
 
   const handleDirectPrint = (invoice: SalesInvoice, format?: 'A4' | 'Thermal') => {
     const chosenFormat = format || directPrintFormat || settings.printFormat || 'A4';
@@ -155,7 +184,7 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
             : item
         );
       } else {
-        const availableSerial = product.serials?.find(s => s.status === 'In Stock')?.serialNumber;
+        const availableSerialObj = product.serials?.find(s => s.status === 'In Stock');
         const unitPrice = saleType === 'Wholesale'
           ? (product.wholesalePrice && product.wholesalePrice > 0 ? product.wholesalePrice : product.retailPrice)
           : product.retailPrice;
@@ -171,21 +200,26 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
             costPrice: product.purchasePrice,
             discount: 0,
             total: unitPrice,
-            selectedSerial: availableSerial
+            selectedSerial: availableSerialObj?.serialNumber,
+            engineNumber: availableSerialObj?.engineNumber || product.engineNumber,
+            chassisNumber: availableSerialObj?.chassisNumber || product.chassisNumber,
+            registrationNumber: availableSerialObj?.registrationNumber || product.registrationNumber,
           }
         ];
       }
     });
   };
 
-  const handleSaleTypeChange = (nextType: 'Cash' | 'Credit' | 'Wholesale' | 'Installment') => {
-    setSaleType(nextType);
+  const handleFormModeChange = (nextMode: ThreeFormMode) => {
+    setFormMode(nextMode);
+    const mappedType = nextMode === 'Wholesale' ? 'Wholesale' : nextMode === 'Installment' ? 'Installment' : 'Cash';
+    setSaleType(mappedType);
     setCartItems(prev =>
       prev.map(item => {
         const prod = products.find(p => p.id === item.productId);
         if (!prod) return item;
         const nextUnitPrice =
-          nextType === 'Wholesale'
+          nextMode === 'Wholesale'
             ? (prod.wholesalePrice && prod.wholesalePrice > 0 ? prod.wholesalePrice : prod.retailPrice)
             : prod.retailPrice;
         return {
@@ -195,12 +229,12 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
         };
       })
     );
-    if (nextType === 'Credit' || nextType === 'Wholesale') {
+    if (nextMode === 'Wholesale') {
       setAmountPaid(0);
     }
   };
 
-  // Update item quantity
+  // Update item quantity (delta)
   const updateQuantity = (productId: string, delta: number) => {
     const canOverride = isOwner && allowNegativeOverride;
     setCartItems(prev => {
@@ -220,7 +254,25 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     });
   };
 
-  // Update inline item unit price (Wholesale / Negotiated)
+  // Direct quantity entry (supports unlimited quantities like 50 bikes or 1,000 fans)
+  const setCartQuantity = (productId: string, qtyRaw: number) => {
+    const canOverride = isOwner && allowNegativeOverride;
+    const newQty = Math.max(1, Math.round(Number(qtyRaw) || 1));
+    const prod = products.find(p => p.id === productId);
+    if (prod && newQty > prod.stockQuantity && !canOverride) {
+      setNotice({ type: 'error', text: `Stock limit reached! Max available for ${prod.name}: ${prod.stockQuantity}` });
+      return;
+    }
+    setCartItems(prev =>
+      prev.map(item =>
+        item.productId === productId
+          ? { ...item, quantity: newQty, total: newQty * item.unitPrice }
+          : item
+      )
+    );
+  };
+
+  // Update inline item unit price (Cash Invoice & Wholesale)
   const updateUnitPrice = (productId: string, price: number) => {
     const safePrice = Math.max(0, Number(price) || 0);
     setCartItems(prev =>
@@ -232,10 +284,22 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     );
   };
 
-  // Update item serial
+  // Update item serial & copy vehicle identifiers if available
   const updateSerial = (productId: string, serial: string) => {
+    const prod = products.find(p => p.id === productId);
+    const matched = prod?.serials?.find(s => s.serialNumber === serial);
     setCartItems(prev => 
-      prev.map(i => i.productId === productId ? { ...i, selectedSerial: serial } : i)
+      prev.map(i =>
+        i.productId === productId
+          ? {
+              ...i,
+              selectedSerial: serial,
+              engineNumber: matched?.engineNumber || prod?.engineNumber,
+              chassisNumber: matched?.chassisNumber || prod?.chassisNumber,
+              registrationNumber: matched?.registrationNumber || prod?.registrationNumber,
+            }
+          : i
+      )
     );
   };
 
@@ -244,16 +308,18 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     setCartItems(prev => prev.filter(i => i.productId !== productId));
   };
 
-  // Calculate bill totals
-  const subTotal = useMemo(() => cartItems.reduce((sum, item) => sum + item.total, 0), [cartItems]);
+  // Calculate bill totals (supports cart items OR quick manual amount)
+  const cartSubTotal = useMemo(() => cartItems.reduce((sum, item) => sum + item.total, 0), [cartItems]);
+  const numericManualAmount = Math.max(0, Number(manualAmount) || 0);
+  const subTotal = cartItems.length > 0 ? cartSubTotal : numericManualAmount;
   const grandTotal = useMemo(() => Math.max(0, subTotal - discountAmount), [subTotal, discountAmount]);
 
-  // Default paid amount when subtotal changes in Cash mode
+  // Default paid amount when subtotal changes in Sale Invoice (Cash) mode
   React.useEffect(() => {
-    if (saleType === 'Cash') {
+    if (formMode === 'Sale Invoice') {
       setAmountPaid(grandTotal);
     }
-  }, [grandTotal, saleType]);
+  }, [grandTotal, formMode]);
 
   const changeDue = useMemo(() => {
     if (amountPaid > grandTotal) return amountPaid - grandTotal;
@@ -270,24 +336,23 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     [customers, selectedCustomerId]
   );
 
-  // Quick Customer Registration
+  // Quick Customer Registration (simplified, partial-friendly)
   const handleCreateCustomer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCustName || !newCustPhone) return;
+    const cleanName = newCustName.trim() || 'Customer';
+    const cleanPhone = newCustPhone.trim() || 'N/A';
 
     const newCustomer: Customer = {
       id: `CUST-${Date.now().toString().slice(-4)}`,
-      name: newCustName,
-      phone: newCustPhone,
-      cnic: newCustCnic || '35202-0000000-0',
-      address: newCustAddress || 'Lahore',
-      city: settings.city || 'Lahore',
-      locationSector: newCustSector.trim() || undefined,
-      subArea: newCustSubArea.trim() || undefined,
+      name: cleanName,
+      phone: cleanPhone,
+      cnic: '00000-0000000-0',
+      address: settings.city || 'Karachi',
+      city: settings.city || 'Karachi',
       openingBalance: 0,
       currentBalance: 0,
-      creditLimit: newCustType === 'Wholesale' ? 1000000 : 250000,
-      customerType: newCustType,
+      creditLimit: formMode === 'Wholesale' ? 1000000 : 250000,
+      customerType: formMode === 'Wholesale' ? 'Wholesale' : 'Retail',
       createdAt: new Date().toISOString().split('T')[0]
     };
 
@@ -296,10 +361,6 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     setShowNewCustomerModal(false);
     setNewCustName('');
     setNewCustPhone('');
-    setNewCustCnic('');
-    setNewCustAddress('');
-    setNewCustSector('');
-    setNewCustSubArea('');
   };
 
   // Receive Partial / Full Khata Payment (Wasooli)
@@ -331,60 +392,220 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
     }
   };
 
-  // Complete Sale & Post Invoice
+  // Complete or Partial Sale Invoice / Wholesale Form Submission (no hard blockers)
   const handleCheckout = () => {
-    if (cartItems.length === 0) {
-      setNotice({ type: 'error', text: 'Cart is empty! Add products before checking out.' });
-      return;
-    }
+    const resolvedName =
+      selectedCustomerObj?.name || manualCustomerName.trim() || '';
+    const resolvedPhone =
+      selectedCustomerObj?.phone || manualCustomerPhone.trim() || '';
 
-    if ((saleType === 'Credit' || (saleType === 'Wholesale' && remainingBalance > 0)) && selectedCustomerId === 'walk-in') {
-      setNotice({ type: 'error', text: `${saleType} sales with unpaid balance require selecting or registering a dealer / customer profile.` });
-      return;
-    }
+    const missingFields: string[] = [];
+    if (!resolvedName) missingFields.push('Customer Name');
+    if (!resolvedPhone) missingFields.push('Customer Phone');
+    if (cartItems.length === 0 && !manualItemName.trim()) missingFields.push('Product / Items');
+    if (grandTotal <= 0) missingFields.push('Amount');
 
-    const selectedCust = selectedCustomerId === 'walk-in'
-      ? { id: 'CUST-WALKIN', name: 'Walk-in Cash Customer', phone: '0300-0000000' }
-      : customers.find(c => c.id === selectedCustomerId) || { id: 'CUST-WALKIN', name: 'Walk-in Cash Customer', phone: '' };
+    const effectiveCustomerId = selectedCustomerObj?.id || 'CUST-WALKIN';
+    const effectiveCustomerName = resolvedName || 'Walk-in / Partial Customer';
+    const effectiveCustomerPhone = resolvedPhone || undefined;
 
-    const invNum = `${settings.invoicePrefix}${Date.now().toString().slice(-5)}`;
+    const invNum = getNextSaleSequenceRef(settings.invoicePrefix);
     const today = new Date().toISOString().split('T')[0];
+    const formTypeLabel: 'Sale Invoice' | 'Wholesale' =
+      formMode === 'Wholesale' ? 'Wholesale' : 'Sale Invoice';
+    const productSummary =
+      cartItems.length > 0
+        ? cartItems.map(i => `${i.productName} x${i.quantity}`).join(', ')
+        : manualItemName.trim() || 'Partial Entry';
 
     try {
-      const newInvoice = createSalesInvoice(
-        {
-          invoiceNumber: invNum,
-          customerId: selectedCust.id,
-          customerName: selectedCust.name,
-          customerPhone: selectedCust.phone,
-          saleType,
-          date: today,
-          items: cartItems,
-          subTotal,
-          discount: discountAmount,
-          tax: 0,
-          grandTotal,
-          paidAmount: Math.min(amountPaid, grandTotal),
-          changeAmount: changeDue,
-          remainingBalance,
-          paymentMethod,
-          salesPerson: currentUser.name,
-          notes: salesNotes
-        },
-        { allowNegativeStock: isOwner && allowNegativeOverride }
-      );
+      let linkedInvoiceId: string | undefined;
+      if (cartItems.length > 0) {
+        const newInvoice = createSalesInvoice(
+          {
+            invoiceNumber: invNum,
+            customerId: effectiveCustomerId,
+            customerName: effectiveCustomerName,
+            customerPhone: effectiveCustomerPhone || '',
+            saleType: formMode === 'Wholesale' ? 'Wholesale' : 'Cash',
+            date: today,
+            items: cartItems,
+            subTotal,
+            discount: discountAmount,
+            tax: 0,
+            grandTotal,
+            paidAmount: Math.min(amountPaid, grandTotal),
+            changeAmount: changeDue,
+            remainingBalance,
+            paymentMethod,
+            salesPerson: currentUser.name,
+            notes: salesNotes,
+          },
+          { allowNegativeStock: isOwner && allowNegativeOverride }
+        );
+        linkedInvoiceId = newInvoice.id;
+        setLastInvoice(newInvoice);
+        setDirectPrintInvoice(newInvoice);
+        setShowPrintModal(true);
+      }
 
-      setLastInvoice(newInvoice);
-      setDirectPrintInvoice(newInvoice);
-      setShowPrintModal(true);
-      setNotice({ type: 'success', text: `Invoice #${newInvoice.invoiceNumber} posted & stock/accounting updated.` });
+      const savedForm = submitMonthlyFormRecord({
+        formType: formTypeLabel,
+        refNumber: invNum,
+        date: today,
+        customerName: effectiveCustomerName,
+        customerPhone: effectiveCustomerPhone,
+        productSummary,
+        itemCount: cartItems.length > 0 ? cartItems.reduce((s, i) => s + i.quantity, 0) : (manualItemName.trim() ? 1 : 0),
+        totalAmount: grandTotal,
+        paidAmount: Math.min(amountPaid, grandTotal > 0 ? grandTotal : amountPaid),
+        balanceAmount: remainingBalance,
+        paymentMethod,
+        notes: salesNotes,
+        linkedRecordId: linkedInvoiceId,
+        missingFields,
+        rawPayload: {
+          customerId: effectiveCustomerId,
+          customerName: effectiveCustomerName,
+          customerPhone: effectiveCustomerPhone || '',
+          productSummary,
+          discount: discountAmount,
+          amountPaid,
+        },
+      });
+
+      setNotice({
+        type: 'success',
+        text:
+          savedForm.completionStatus === 'Complete'
+            ? `${formTypeLabel} #${savedForm.refNumber} saved for this month & posted.`
+            : `Partial ${formTypeLabel} #${savedForm.refNumber} saved for this month (Missing: ${savedForm.missingFields.join(', ')}) — visible on Dashboard.`,
+      });
 
       setCartItems([]);
+      setManualItemName('');
+      setManualAmount('');
+      setManualCustomerName('');
+      setManualCustomerPhone('');
       setDiscountAmount(0);
+      setAmountPaid(0);
       setSalesNotes('');
       setAllowNegativeOverride(false);
     } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Could not post sales invoice.' });
+      setNotice({ type: 'error', text: err?.message || 'Could not save sales form.' });
+    }
+  };
+
+  // Unified Multi-Item Installment Form Submission (works complete or partial, auto-deducts stock)
+  const handleSaveInlineInstallmentPlan = (payload: InstallmentPlanDraftPayload): boolean => {
+    const resolvedCustName = selectedCustomerObj?.name || manualCustomerName.trim() || payload.manualCustomerName || '';
+    const resolvedCustPhone = selectedCustomerObj?.phone || manualCustomerPhone.trim() || payload.manualCustomerPhone || '';
+    const firstItem = payload.items[0];
+    const resolvedProdName =
+      payload.items.length > 0
+        ? payload.items.map(i => `${i.productName} x${i.quantity}`).join(', ')
+        : payload.manualProductName || '';
+
+    const missingFields: string[] = [];
+    if (!resolvedCustName) missingFields.push('Customer Name');
+    if (!resolvedCustPhone) missingFields.push('Customer Phone');
+    if (!resolvedProdName) missingFields.push('Product');
+    if (payload.totalPayableWithDown <= 0 && payload.cashPrice <= 0) missingFields.push('Installment Price');
+
+    const totalUnitQty =
+      payload.items.length > 0
+        ? payload.items.reduce((sum, i) => sum + i.quantity, 0)
+        : resolvedProdName
+        ? 1
+        : 0;
+
+    let linkedInstId: string | undefined;
+    try {
+      if (payload.items.length > 0 || payload.totalPayableWithDown > 0 || payload.cashPrice > 0) {
+        const createdAcc = createInstallmentAccount(
+          {
+            accountNumber: payload.accountNumber,
+            customerId: selectedCustomerObj?.id || 'CUST-MANUAL',
+            customerName: resolvedCustName || 'Partial Customer',
+            customerPhone: resolvedCustPhone || '',
+            customerCnic: selectedCustomerObj?.cnic || '',
+            customerAddress: selectedCustomerObj?.address || '',
+            productId: firstItem?.productId || 'PROD-MANUAL',
+            productName: resolvedProdName || 'Partial Appliance Entry',
+            productModel: firstItem?.modelNumber || '',
+            productSerial: firstItem?.selectedSerial,
+            engineNumber: firstItem?.engineNumber,
+            chassisNumber: firstItem?.chassisNumber,
+            registrationNumber: firstItem?.registrationNumber,
+            items: payload.items.length > 0 ? payload.items : undefined,
+            stockDeducted: payload.items.length > 0,
+            salesInvoiceNo: `INV-${Date.now().toString().slice(-4)}`,
+            cashPrice: payload.cashPrice,
+            installmentPrice: payload.totalPayableWithDown,
+            downPayment: payload.downPayment,
+            financedAmount: payload.financedAmount,
+            markupPercentage: payload.markupPercentage,
+            markupAmount: payload.markupAmount,
+            totalFinancedPayable: payload.totalFinancedPayable,
+            totalPayableWithDown: payload.totalPayableWithDown,
+            durationMonths: payload.durationMonths,
+            monthlyInstallment: payload.monthlyInstallment,
+            startDate: payload.startDate,
+            firstDueDate: payload.firstDueDate,
+            guarantor1Name: payload.guarantor1Name || undefined,
+            guarantor1Phone: payload.guarantor1Phone || undefined,
+            recoveryOfficerId: 'EMP-04',
+            recoveryOfficerName: currentUser.name,
+            schedule: payload.schedule,
+            notes: payload.notes || undefined,
+          },
+          {
+            deductStock: payload.items.length > 0,
+            allowNegativeStock: isOwner && payload.allowNegativeOverride,
+          }
+        );
+        linkedInstId = createdAcc.id;
+      }
+
+      const savedForm = submitMonthlyFormRecord({
+        formType: 'Installment',
+        refNumber: payload.accountNumber,
+        date: payload.startDate,
+        customerName: resolvedCustName || 'Partial Customer',
+        customerPhone: resolvedCustPhone || undefined,
+        productSummary: resolvedProdName || 'Partial Appliance Entry',
+        itemCount: totalUnitQty,
+        totalAmount: payload.totalPayableWithDown,
+        paidAmount: payload.downPayment,
+        balanceAmount: payload.totalFinancedPayable,
+        paymentMethod: 'Installment',
+        notes: payload.notes,
+        linkedRecordId: linkedInstId,
+        missingFields,
+        rawPayload: {
+          accountNumber: payload.accountNumber,
+          months: payload.durationMonths,
+          markupPercent: payload.markupPercentage,
+          monthlyInstallment: payload.monthlyInstallment,
+          guarantorName: payload.guarantor1Name,
+          guarantorPhone: payload.guarantor1Phone,
+        },
+      });
+
+      setNotice({
+        type: 'success',
+        text:
+          savedForm.completionStatus === 'Complete'
+            ? `Installment #${savedForm.refNumber} saved (${payload.durationMonths}m schedule${payload.items.length > 0 ? ' • stock deducted' : ''}).`
+            : `Partial Installment #${savedForm.refNumber} saved for this month (Missing: ${savedForm.missingFields.join(', ')}) — visible on Dashboard.`,
+      });
+
+      setManualCustomerName('');
+      setManualCustomerPhone('');
+      return true;
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Could not save installment form.' });
+      return false;
     }
   };
 
@@ -393,14 +614,14 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F9' && activeTab === 'pos' && cartItems.length > 0 && !showNewCustomerModal && !showReturnModal && !showPrintModal) {
+      if (e.key === 'F9' && activeTab === 'pos' && formMode !== 'Installment' && !showNewCustomerModal && !showReturnModal && !showPrintModal) {
         e.preventDefault();
         checkoutRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, cartItems.length, showNewCustomerModal, showReturnModal, showPrintModal]);
+  }, [activeTab, formMode, showNewCustomerModal, showReturnModal, showPrintModal]);
 
   const handleOpenReturnModal = (presetSale?: SalesInvoice) => {
     const targetSale = presetSale || salesList.find(s => s.status !== 'Returned');
@@ -742,7 +963,14 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
             return (
               <div
                 key={p.id}
-                onClick={() => canAdd && addToCart(p)}
+                onClick={() => {
+                  if (!canAdd) return;
+                  if (formMode === 'Installment') {
+                    setInstExternalProduct(prev => ({ product: p, tick: (prev?.tick || 0) + 1 }));
+                  } else {
+                    addToCart(p);
+                  }
+                }}
                 className={`relative flex flex-col justify-between p-3.5 rounded-2xl border transition text-left ${
                   !canAdd
                     ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
@@ -778,7 +1006,7 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                     <span className="text-[10px] text-slate-400 block">
                       {saleType === 'Wholesale' ? 'Wholesale Rate' : 'Retail Price'}
                     </span>
-                    <span className="text-sm font-extrabold text-slate-900 font-mono">
+                    <span className="text-sm font-extrabold text-slate-900 font-mono tabular-nums">
                       ₨ {(saleType === 'Wholesale' && p.wholesalePrice && p.wholesalePrice > 0 ? p.wholesalePrice : p.retailPrice).toLocaleString()}
                     </span>
                     {saleType === 'Wholesale' && p.wholesalePrice && p.wholesalePrice > 0 && (
@@ -788,6 +1016,7 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                     )}
                   </div>
                   <button
+                    type="button"
                     disabled={!canAdd}
                     className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-300 transition shadow-2xs"
                   >
@@ -800,17 +1029,21 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
         </div>
       </div>
 
-      {/* RIGHT COLUMN: POS Cart & Checkout Terminal */}
-      <div className="w-full lg:w-96 rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-col h-[calc(100vh-6.5rem)] sticky top-20 overflow-hidden">
+      {/* RIGHT COLUMN: POS Cart / Wholesale / Installment Terminal */}
+      <div className={`w-full ${formMode === 'Installment' ? 'lg:w-[30rem]' : 'lg:w-[26rem]'} rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-col h-[calc(100vh-6.5rem)] sticky top-20 overflow-hidden transition-all`}>
         {/* Cart Header */}
         <div className="p-4 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShoppingCart className="h-4 w-4 text-blue-600" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
-              Active Sale Invoice ({cartItems.length})
+              {formMode === 'Wholesale'
+                ? `Sale Invoice (Wholesale) (${cartItems.length})`
+                : formMode === 'Installment'
+                ? 'Installment Plan & Schedule'
+                : `Cash Invoice (${cartItems.length})`}
             </h3>
           </div>
-          {cartItems.length > 0 && (
+          {cartItems.length > 0 && formMode !== 'Installment' && (
             <button
               onClick={() => setCartItems([])}
               className="text-[11px] text-rose-600 hover:text-rose-700 flex items-center gap-1 font-medium"
@@ -820,13 +1053,15 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
           )}
         </div>
 
-        {/* Customer Selector */}
+        {/* Customer / Vendor Selector */}
         <div className="p-3 border-b border-slate-100 bg-slate-50/40 space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-medium">Customer / Dealer Profile</span>
+            <span className="text-slate-500 font-medium">
+              {formMode === 'Wholesale' ? 'Vendor / Dealer / Customer' : 'Customer Profile'}
+            </span>
             <button
+              type="button"
               onClick={() => {
-                setNewCustType(saleType === 'Wholesale' ? 'Wholesale' : 'Retail');
                 setShowNewCustomerModal(true);
               }}
               className="text-blue-600 hover:underline font-medium text-[11px]"
@@ -836,15 +1071,39 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
           </div>
           <select
             value={selectedCustomerId}
-            onChange={e => setSelectedCustomerId(e.target.value)}
+            onChange={e => {
+              const val = e.target.value;
+              if (val.startsWith('SUPP:')) {
+                const supp = suppliers.find(s => s.id === val.slice(5));
+                if (supp) {
+                  const linked = ensureWholesaleCustomerFromSupplier(supp);
+                  setSelectedCustomerId(linked.id);
+                  return;
+                }
+              }
+              setSelectedCustomerId(val);
+            }}
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
           >
             <option value="walk-in">Walk-in Cash Customer</option>
-            {customers.map(c => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.phone}) [{c.customerType}] - Bal: ₨ {c.currentBalance.toLocaleString()}
-              </option>
-            ))}
+            <optgroup label="Customers & Dealers">
+              {customers.map(c => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.phone}) [{c.customerType}] - Bal: ₨ {c.currentBalance.toLocaleString()}
+                </option>
+              ))}
+            </optgroup>
+            {formMode === 'Wholesale' && suppliers.length > 0 && (
+              <optgroup label="Vendors / Suppliers (Auto-Khata)">
+                {suppliers
+                  .filter(s => !customers.some(c => c.id === `CUST-VEND-${s.id}`))
+                  .map(s => (
+                    <option key={`SUPP:${s.id}`} value={`SUPP:${s.id}`}>
+                      {s.companyName} ({s.phone}) [Vendor]
+                    </option>
+                  ))}
+              </optgroup>
+            )}
           </select>
 
           {/* Live Khata Balance & Quick Wasooli Box */}
@@ -894,34 +1153,100 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
             </div>
           )}
 
-          {/* Sale Type Pills */}
-          <div className="grid grid-cols-4 gap-1 pt-1">
-            {(['Cash', 'Credit', 'Wholesale', 'Installment'] as const).map(type => (
+          {/* Strictly 3 Core Form Types: Cash Invoice, Sale Invoice (Wholesale), Installment */}
+          <div className="grid grid-cols-3 gap-1.5 pt-1">
+            {([
+              { id: 'Sale Invoice', label: 'Cash Invoice' },
+              { id: 'Wholesale', label: 'Wholesale Sale' },
+              { id: 'Installment', label: 'Installment' },
+            ] as const).map(mode => (
               <button
-                key={type}
+                key={mode.id}
                 type="button"
-                onClick={() => handleSaleTypeChange(type)}
-                className={`py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                  saleType === type
-                    ? type === 'Wholesale'
+                onClick={() => handleFormModeChange(mode.id)}
+                className={`py-2 px-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                  formMode === mode.id
+                    ? mode.id === 'Wholesale'
                       ? 'bg-emerald-600 text-white shadow-2xs'
+                      : mode.id === 'Installment'
+                      ? 'bg-indigo-600 text-white shadow-2xs'
                       : 'bg-blue-600 text-white shadow-2xs'
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
                 }`}
               >
-                {type}
+                {mode.label}
               </button>
             ))}
           </div>
+
+          {/* Optional Direct Name & Phone for Partial / Quick Entry */}
+          {selectedCustomerId === 'walk-in' && (
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              <input
+                type="text"
+                value={manualCustomerName}
+                onChange={e => setManualCustomerName(e.target.value)}
+                placeholder="Customer name (optional)"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+              />
+              <input
+                type="text"
+                value={manualCustomerPhone}
+                onChange={e => setManualCustomerPhone(e.target.value)}
+                placeholder="Phone (optional)"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          )}
         </div>
 
-        {/* Cart Item Rows */}
+        {formMode === 'Installment' ? (
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+            <InstallmentPlanBuilder
+              products={products}
+              customers={customers}
+              defaultMarkupRate={settings.defaultMarkupRate || 20}
+              isOwner={isOwner}
+              compact
+              initialCustomerId={selectedCustomerId === 'walk-in' ? '' : selectedCustomerId}
+              externalProductToAdd={instExternalProduct}
+              submitLabel="Save Installment & Deduct Stock"
+              onSubmitPlan={handleSaveInlineInstallmentPlan}
+            />
+          </div>
+        ) : (
+        <>
+        {/* Cart Item Rows + Optional Quick Partial Entry */}
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
           {cartItems.length === 0 ? (
-            <div className="py-12 text-center text-slate-400 space-y-2">
-              <ShoppingCart className="h-8 w-8 mx-auto text-slate-300" />
-              <p className="text-xs">No items in the bill.</p>
-              <p className="text-[11px] text-slate-400">Scan barcode or select from catalog</p>
+            <div className="p-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 space-y-2.5 text-xs">
+              <p className="font-semibold text-slate-700">
+                Select products on the left, or enter partial details below:
+              </p>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Item / Description (Optional)</label>
+                <input
+                  type="text"
+                  value={manualItemName}
+                  onChange={e => setManualItemName(e.target.value)}
+                  placeholder="e.g. LED TV / Compressor / Pending order"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Manual Amount (₨, Optional)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={manualAmount}
+                  onChange={e => setManualAmount(e.target.value)}
+                  placeholder="0"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono font-bold text-xs tabular-nums focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Incomplete forms can be submitted directly and stay saved all month on your Dashboard.
+              </p>
             </div>
           ) : (
             cartItems.map(item => {
@@ -943,59 +1268,74 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                     </button>
                   </div>
 
-                  {/* Serial number selector if serialized */}
+                  {/* Serial / Engine / Chassis selector if serialized */}
                   {availableSerials.length > 0 && (
                     <div className="flex items-center gap-1.5 text-[11px]">
-                      <span className="text-slate-500 font-medium">SN:</span>
+                      <span className="text-slate-500 font-medium">Unit:</span>
                       <select
                         value={item.selectedSerial || ''}
                         onChange={e => updateSerial(item.productId, e.target.value)}
                         className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-blue-700 font-mono w-full focus:outline-none"
                       >
-                        <option value="">Select Serial / IMEI</option>
+                        <option value="">Select Serial / Engine / Chassis</option>
                         {availableSerials.map(s => (
                           <option key={s.serialNumber} value={s.serialNumber}>
-                            {s.serialNumber} ({s.condition})
+                            {s.serialNumber}
+                            {s.engineNumber ? ` • Eng: ${s.engineNumber}` : ''}
+                            {s.chassisNumber ? ` • Chs: ${s.chassisNumber}` : ''}
+                            {` (${s.condition})`}
                           </option>
                         ))}
                       </select>
                     </div>
                   )}
 
-                  {/* Qty & Price */}
+                  {/* Qty & Editable Rate (Enabled in BOTH Cash Invoice & Wholesale modes) */}
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 text-xs">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       <button
+                        type="button"
                         onClick={() => updateQuantity(item.productId, -1)}
                         className="h-6 w-6 flex items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
                       >
                         <Minus className="h-3 w-3" />
                       </button>
-                      <span className="font-bold text-slate-800 text-xs w-5 text-center">{item.quantity}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={item.quantity}
+                        onChange={e => setCartQuantity(item.productId, Number(e.target.value))}
+                        title="Quantity"
+                        className="w-14 rounded-md border border-slate-200 bg-white px-1 py-0.5 text-center font-mono font-bold text-slate-800 text-xs tabular-nums focus:border-blue-600 focus:outline-none"
+                      />
                       <button
+                        type="button"
                         onClick={() => updateQuantity(item.productId, 1)}
                         className="h-6 w-6 flex items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
                       >
                         <Plus className="h-3 w-3" />
                       </button>
                     </div>
-                    <div className="flex items-center gap-2 font-mono">
-                      {(saleType === 'Wholesale' || saleType === 'Credit') ? (
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] text-slate-400">@</span>
-                          <input
-                            type="number"
-                            min={0}
-                            value={item.unitPrice || ''}
-                            onChange={e => updateUnitPrice(item.productId, Number(e.target.value))}
-                            title="Editable Unit Rate (PKR)"
-                            className="w-20 rounded-md border border-emerald-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                      ) : (
-                        <span className="text-[10px] text-slate-400">₨ {item.unitPrice.toLocaleString()} ea</span>
-                      )}
-                      <span className="font-extrabold text-slate-900 text-xs">₨ {item.total.toLocaleString()}</span>
+                    <div className="flex items-center gap-1.5 font-mono">
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-slate-400">@</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={item.unitPrice || ''}
+                          placeholder="Rate"
+                          onChange={e => updateUnitPrice(item.productId, Number(e.target.value))}
+                          title="Editable Unit Rate (PKR)"
+                          className={`w-20 rounded-md border bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-slate-900 tabular-nums focus:outline-none ${
+                            formMode === 'Wholesale'
+                              ? 'border-emerald-300 focus:border-emerald-600'
+                              : 'border-blue-300 focus:border-blue-600'
+                          }`}
+                        />
+                      </div>
+                      <span className="font-extrabold text-slate-900 text-xs tabular-nums">
+                        ₨ {item.total.toLocaleString()}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1008,7 +1348,7 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
         <div className="p-3 border-t border-slate-200 bg-slate-50/70 space-y-2 text-xs">
           <div className="flex justify-between text-slate-600">
             <span>Subtotal:</span>
-            <span className="font-mono font-medium">₨ {subTotal.toLocaleString()}</span>
+            <span className="font-mono font-medium tabular-nums">₨ {subTotal.toLocaleString()}</span>
           </div>
 
           <div className="flex items-center justify-between text-slate-600">
@@ -1019,13 +1359,13 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
               value={discountAmount || ''}
               onChange={e => setDiscountAmount(Number(e.target.value) || 0)}
               placeholder="0"
-              className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-right font-mono text-xs focus:outline-none focus:border-blue-600"
+              className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-right font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
             />
           </div>
 
           <div className="flex justify-between items-center py-1.5 border-t border-slate-200 text-sm font-extrabold text-slate-900">
             <span>Grand Total:</span>
-            <span className="font-mono text-blue-700 text-base">₨ {grandTotal.toLocaleString()}</span>
+            <span className="font-mono text-blue-700 text-base tabular-nums">₨ {grandTotal.toLocaleString()}</span>
           </div>
 
           {/* Payment Method Selector */}
@@ -1053,14 +1393,14 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                 value={amountPaid || ''}
                 onChange={e => setAmountPaid(Number(e.target.value) || 0)}
                 placeholder="0"
-                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs font-semibold focus:outline-none focus:border-blue-600"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs font-semibold tabular-nums focus:outline-none focus:border-blue-600"
               />
             </div>
             <div>
               <span className="text-[10px] text-slate-500 block">
                 {changeDue > 0 ? 'Change Due (₨)' : 'Balance Due (₨)'}
               </span>
-              <div className={`px-2 py-1 rounded-lg font-mono text-xs font-bold ${
+              <div className={`px-2 py-1 rounded-lg font-mono text-xs font-bold tabular-nums ${
                 changeDue > 0 ? 'bg-emerald-50 text-emerald-700' : remainingBalance > 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-700'
               }`}>
                 ₨ {(changeDue > 0 ? changeDue : remainingBalance).toLocaleString()}
@@ -1080,31 +1420,35 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
             </label>
           )}
 
-          {/* Post Sale Button */}
-          <button
-            onClick={handleCheckout}
-            disabled={cartItems.length === 0}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-bold py-2.5 text-xs shadow-md shadow-blue-500/20 transition active:scale-98"
-          >
-            <Printer className="h-4 w-4" />
-            <span>Post & Print Invoice (F9)</span>
-          </button>
+          {/* Post / Save Form Button (always enabled — allows complete or partial forms) */}
+            <button
+              onClick={handleCheckout}
+              className={`w-full flex items-center justify-center gap-2 rounded-xl text-white font-bold py-2.5 text-xs shadow-md transition active:scale-98 whitespace-nowrap ${
+                formMode === 'Wholesale'
+                  ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/20'
+                  : 'bg-blue-600 hover:bg-blue-700 shadow-blue-500/20'
+              }`}
+            >
+              <Printer className="h-4 w-4" />
+              <span>{formMode === 'Wholesale' ? 'Save & Post Wholesale Sale (F9)' : 'Save & Post Cash Invoice (F9)'}</span>
+            </button>
+          </div>
+          </>
+          )}
         </div>
       </div>
-    </div>
-    )}
+      )}
 
-      {/* Quick Customer Modal */}
+      {/* Simplified Quick Customer Modal (zero extra fields, zero blockers) */}
       {showNewCustomerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs no-print">
           <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl space-y-4">
-            <h4 className="text-sm font-bold text-slate-900">Register New Customer</h4>
-            <form onSubmit={handleCreateCustomer} className="space-y-3 text-xs">
+            <h4 className="text-sm font-bold text-slate-900">Quick Customer / Dealer</h4>
+            <form noValidate onSubmit={handleCreateCustomer} className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-600 mb-1">Full Name *</label>
+                <label className="block text-slate-600 mb-1">Customer Name</label>
                 <input
                   type="text"
-                  required
                   value={newCustName}
                   onChange={e => setNewCustName(e.target.value)}
                   placeholder="e.g. Haji Muhammad Aslam"
@@ -1112,69 +1456,14 @@ export const POSBillingView: React.FC<POSBillingViewProps> = () => {
                 />
               </div>
               <div>
-                <label className="block text-slate-600 mb-1">Mobile / WhatsApp *</label>
+                <label className="block text-slate-600 mb-1">Mobile / Phone</label>
                 <input
                   type="text"
-                  required
                   value={newCustPhone}
                   onChange={e => setNewCustPhone(e.target.value)}
                   placeholder="0300-1234567"
                   className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
                 />
-              </div>
-              <div>
-                <label className="block text-slate-600 mb-1">CNIC (Optional)</label>
-                <input
-                  type="text"
-                  value={newCustCnic}
-                  onChange={e => setNewCustCnic(e.target.value)}
-                  placeholder="35202-1234567-1"
-                  className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-slate-600 mb-1">Sector / Area</label>
-                  <input
-                    type="text"
-                    value={newCustSector}
-                    onChange={e => setNewCustSector(e.target.value)}
-                    placeholder="e.g. Surjani Town"
-                    className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 mb-1">Sub-Area / Block</label>
-                  <input
-                    type="text"
-                    value={newCustSubArea}
-                    onChange={e => setNewCustSubArea(e.target.value)}
-                    placeholder="e.g. 4B"
-                    className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-slate-600 mb-1">Address</label>
-                <input
-                  type="text"
-                  value={newCustAddress}
-                  onChange={e => setNewCustAddress(e.target.value)}
-                  placeholder="e.g. Model Town, Lahore"
-                  className="w-full rounded-lg border border-slate-200 p-2 focus:outline-none focus:border-blue-600"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-600 mb-1">Customer / Account Type</label>
-                <select
-                  value={newCustType}
-                  onChange={e => setNewCustType(e.target.value as any)}
-                  className="w-full rounded-lg border border-slate-200 bg-white p-2 focus:outline-none focus:border-blue-600"
-                >
-                  <option value="Retail">Retail Customer</option>
-                  <option value="Wholesale">Wholesale Dealer</option>
-                  <option value="Credit">Credit Account</option>
-                </select>
               </div>
               <div className="flex gap-2 pt-2">
                 <button

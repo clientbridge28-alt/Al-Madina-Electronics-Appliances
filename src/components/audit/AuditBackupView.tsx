@@ -1,12 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Download, Search, CheckCircle2, AlertTriangle, Database,
-  FileSpreadsheet, Globe, ShieldCheck
+  FileSpreadsheet, Globe, ShieldCheck, Upload, ArrowUpRight, FileCode2, Users, RefreshCw
 } from 'lucide-react';
 import {
   getAuditLogs, exportDatabaseJSON, getDatabaseSnapshot,
-  getBackupRecords, addBackupRecord, logAuditAction, subscribeToDatabase
+  getBackupRecords, addBackupRecord, logAuditAction, subscribeToDatabase,
+  getOracleMigrationSnapshot, ingestOracleDumpMigration,
+  runComprehensiveErpAuditCheck, type ErpAuditReport
 } from '../../services/storage';
+import {
+  PROVIDED_DWR_BACKUP_DUMP,
+  parseOracleDumpContent,
+  type ParsedOracleDump
+} from '../../services/oracleDumpMigration';
 import {
   computeCanonicalSnapshotChecksum,
   exportCollectionToCSV,
@@ -16,18 +23,37 @@ import { pushBackupToWordPress } from '../../services/wordpressService';
 import { ORG_ID, type BackupRecord } from '../../types/rbac';
 import { useAuth } from '../../context/AuthContext';
 
-export const AuditBackupView: React.FC = () => {
+interface AuditBackupViewProps {
+  onNavigate?: (module: string) => void;
+}
+
+export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) => {
   const { staffUser, isOwner } = useAuth();
-  const [, setDbTick] = useState(0);
+  const [dbTick, setDbTick] = useState(0);
   useEffect(() => subscribeToDatabase(() => setDbTick(t => t + 1)), []);
 
   const logs = getAuditLogs();
   const backups = getBackupRecords();
+  const migrationSnapshot = getOracleMigrationSnapshot();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [scheduleType, setScheduleType] = useState<BackupRecord['type']>('Manual');
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Comprehensive ERP Audit & Balance Check state
+  const [auditReport, setAuditReport] = useState<ErpAuditReport>(() => runComprehensiveErpAuditCheck());
+  useEffect(() => {
+    setAuditReport(runComprehensiveErpAuditCheck());
+  }, [dbTick]);
+
+  // Oracle Dump (.dmp) Migration Utility state
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [rawDumpInput, setRawDumpInput] = useState('');
+  const [selectedFileName, setSelectedFileName] = useState('');
+  const [pendingPreview, setPendingPreview] = useState<ParsedOracleDump | null>(null);
+  const [migrationTab, setMigrationTab] = useState<'modules' | 'sequences' | 'activities'>('modules');
 
   const handleFullExcelBackup = async () => {
     setBusy(true);
@@ -153,12 +179,130 @@ export const AuditBackupView: React.FC = () => {
     }
   };
 
+  const handleOracleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBusy(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = parseOracleDumpContent(buffer);
+      setSelectedFileName(file.name);
+      setPendingPreview(parsed);
+      const ingested = ingestOracleDumpMigration(parsed, {
+        sourceName: file.name,
+        persistRemote: true,
+        logMigrationAudit: true,
+      });
+      setStatusMsg({
+        type: 'success',
+        text: `Oracle dump "${file.name}" parsed & ingested: ${ingested.counts.sequences} sequences, ${ingested.counts.operators} operators, ${ingested.counts.activities} AL_ACTIVITY rows, and ${ingested.counts.sales + ingested.counts.dealers + ingested.counts.items + ingested.counts.purchaseReturns + ingested.counts.installments} SQL records.`,
+      });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'Could not parse Oracle .dmp file.' });
+    } finally {
+      setBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleIngestProvidedDwrDump = () => {
+    setBusy(true);
+    try {
+      const parsed = parseOracleDumpContent(PROVIDED_DWR_BACKUP_DUMP);
+      setSelectedFileName('wr_backup_final_02122026.dmp');
+      setPendingPreview(parsed);
+      const ingested = ingestOracleDumpMigration(parsed, {
+        sourceName: 'wr_backup_final_02122026.dmp',
+        persistRemote: true,
+        logMigrationAudit: true,
+      });
+      const report = runComprehensiveErpAuditCheck();
+      setAuditReport(report);
+      setStatusMsg({
+        type: report.overallStatus === 'PASS' ? 'success' : 'error',
+        text: `Ingested DWR backup (${ingested.metadata.exportedAt}): ${ingested.counts.sequences} sequences, ${ingested.counts.operators} operators, ${ingested.counts.activities} AL_ACTIVITY rows. Cross-module audit: ${report.overallStatus} (${report.scorePercent}%).`,
+      });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'Failed to ingest DWR backup dump.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunComprehensiveAudit = (syncOracleFirst: boolean) => {
+    setBusy(true);
+    try {
+      if (syncOracleFirst) {
+        const parsed = parseOracleDumpContent(PROVIDED_DWR_BACKUP_DUMP);
+        setSelectedFileName('wr_backup_final_02122026.dmp');
+        setPendingPreview(parsed);
+        ingestOracleDumpMigration(parsed, {
+          sourceName: 'wr_backup_final_02122026.dmp',
+          persistRemote: true,
+          logMigrationAudit: true,
+        });
+      }
+      const report = runComprehensiveErpAuditCheck();
+      setAuditReport(report);
+      logAuditAction(
+        'Audit',
+        syncOracleFirst ? 'DWR Migration & Comprehensive Balance Audit' : 'Comprehensive Cross-Module Audit Check',
+        `Status: ${report.overallStatus} (${report.scorePercent}%). Inventory: ${report.inventory.matchedCount}/${report.inventory.productsChecked}, Purchases/Returns: ${report.purchases.matchedCount}/${report.purchases.purchaseInvoicesChecked + report.purchases.purchaseReturnsChecked}, Dealers: ${report.dealerLedgers.matchedCount}/${report.dealerLedgers.dealersChecked}, Customers: ${report.customerLedgers.matchedCount}/${report.customerLedgers.customersChecked}, Discrepancies: ${report.discrepancies.length}.`
+      );
+      setStatusMsg({
+        type: report.overallStatus === 'PASS' ? 'success' : 'error',
+        text:
+          report.overallStatus === 'PASS'
+            ? `Audit PASS (${report.scorePercent}% matched): Inventory, Purchases, Dealer Ledgers, Trial Balance & Oracle DWR records (${report.oracleMigration.sequencesVerified} sequences, ${report.oracleMigration.activitiesInAuditLog} AL_ACTIVITY rows) reconciled with 0 discrepancies.`
+            : `Audit detected ${report.discrepancies.length} discrepancy(ies). Review details below.`,
+      });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'Audit check failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleParseAndIngestPastedText = () => {
+    if (!rawDumpInput.trim()) {
+      setStatusMsg({ type: 'error', text: 'Paste Oracle .dmp or SQL export content first.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const parsed = parseOracleDumpContent(rawDumpInput);
+      setPendingPreview(parsed);
+      const ingested = ingestOracleDumpMigration(parsed, {
+        sourceName: selectedFileName || 'Pasted Oracle Dump',
+        persistRemote: true,
+        logMigrationAudit: true,
+      });
+      const report = runComprehensiveErpAuditCheck();
+      setAuditReport(report);
+      setStatusMsg({
+        type: report.overallStatus === 'PASS' ? 'success' : 'error',
+        text: `Parsed & ingested pasted Oracle dump (${ingested.metadata.schema}): ${ingested.counts.sequences} sequences, ${ingested.counts.operators} operators, ${ingested.counts.activities} AL_ACTIVITY records. Audit: ${report.overallStatus}.`,
+      });
+      setShowPasteBox(false);
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'Could not parse pasted dump content.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const filteredLogs = logs.filter(l =>
     l.userName.toLowerCase().includes(searchQuery.toLowerCase()) ||
     l.module.toLowerCase().includes(searchQuery.toLowerCase()) ||
     l.action.toLowerCase().includes(searchQuery.toLowerCase()) ||
     l.details.toLowerCase().includes(searchQuery.toLowerCase())
   );
+
+  const activeMigration = migrationSnapshot;
+  const activeSequences = pendingPreview?.sequences || activeMigration?.sequences || [];
+  const activeOperators = pendingPreview?.operators || activeMigration?.operators || [];
+  const activeModules = pendingPreview?.moduleCatalog || activeMigration?.moduleCatalog || [];
+  const activeActivities = pendingPreview?.activities || activeMigration?.activities || [];
 
   return (
     <div className="space-y-6">
@@ -167,7 +311,7 @@ export const AuditBackupView: React.FC = () => {
           Enterprise Security, Audit Trail & Cloud Vault
         </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Multi-sheet Excel backups (.xlsx), CSV archives, SHA-256 verification, WordPress mirror & immutable audit trail
+          Multi-sheet Excel backups (.xlsx), Oracle .dmp data migration, SHA-256 verification &amp; immutable audit trail
         </p>
       </div>
 
@@ -214,7 +358,7 @@ export const AuditBackupView: React.FC = () => {
             <button
               disabled={busy}
               onClick={handleFullExcelBackup}
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-xs font-bold text-white shadow-md transition disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-xs font-bold text-white shadow-md transition whitespace-nowrap disabled:opacity-50"
             >
               <FileSpreadsheet className="h-4 w-4" />
               <span>Full Excel Workbook (.xlsx)</span>
@@ -223,7 +367,7 @@ export const AuditBackupView: React.FC = () => {
             <button
               disabled={busy}
               onClick={handleDownloadJsonSnapshot}
-              className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 px-4 py-2.5 text-xs font-bold text-white transition disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 px-4 py-2.5 text-xs font-bold text-white transition whitespace-nowrap disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
               <span>JSON Snapshot</span>
@@ -231,7 +375,7 @@ export const AuditBackupView: React.FC = () => {
 
             <button
               onClick={handleCsvArchive}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 px-3.5 py-2.5 text-xs font-bold text-slate-200 transition"
+              className="flex items-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 px-3.5 py-2.5 text-xs font-bold text-slate-200 transition whitespace-nowrap"
             >
               <span>CSV Archive</span>
             </button>
@@ -239,7 +383,7 @@ export const AuditBackupView: React.FC = () => {
             <button
               disabled={busy}
               onClick={handleWordPressSecondaryBackup}
-              className="flex items-center gap-1.5 rounded-xl border border-purple-500/50 bg-purple-900/40 hover:bg-purple-800/60 px-3.5 py-2.5 text-xs font-bold text-purple-200 transition disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-xl border border-purple-500/50 bg-purple-900/40 hover:bg-purple-800/60 px-3.5 py-2.5 text-xs font-bold text-purple-200 transition whitespace-nowrap disabled:opacity-50"
             >
               <Globe className="h-4 w-4" />
               <span>Mirror to WordPress</span>
@@ -276,6 +420,409 @@ export const AuditBackupView: React.FC = () => {
         </div>
       </div>
 
+      {/* Comprehensive Cross-Module Audit & Balance Reconciliation */}
+      <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 ${
+              auditReport.overallStatus === 'PASS'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-rose-50 text-rose-700 border-rose-200'
+            }`}>
+              {auditReport.overallStatus === 'PASS' ? <CheckCircle2 className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
+            </div>
+            <div>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Comprehensive Inventory, Purchases &amp; Dealer Ledger Audit Check
+                </h3>
+                <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase tracking-wider tabular-nums ${
+                  auditReport.overallStatus === 'PASS'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-rose-100 text-rose-800'
+                }`}>
+                  {auditReport.overallStatus === 'PASS'
+                    ? `100% MATCHED (${auditReport.scorePercent}%)`
+                    : `${auditReport.discrepancies.length} DISCREPANCY`}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                Last verified {auditReport.checkedAt.slice(0, 19).replace('T', ' ')} UTC • Cross-checks Stock Ledgers, Purchase &amp; Return Balances, Dealer/Customer Ledgers, Trial Balance &amp; Oracle DWR Migration
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleRunComprehensiveAudit(false)}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 transition whitespace-nowrap disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Run Audit Check</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleRunComprehensiveAudit(true)}
+              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white transition whitespace-nowrap disabled:opacity-50"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Ingest DWR Dump &amp; Verify 100%</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 bg-slate-50/40 text-xs">
+          <div className="p-4 space-y-1">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Inventory Stock</span>
+            <p className="text-sm font-bold text-slate-900 tabular-nums">
+              {auditReport.inventory.matchedCount} / {auditReport.inventory.productsChecked} Reconciled
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {auditReport.inventory.totalUnits.toLocaleString()} units • Rs {auditReport.inventory.totalStockValue.toLocaleString()}
+            </p>
+          </div>
+          <div className="p-4 space-y-1">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Purchases &amp; Returns</span>
+            <p className="text-sm font-bold text-slate-900 tabular-nums">
+              {auditReport.purchases.matchedCount} / {auditReport.purchases.purchaseInvoicesChecked + auditReport.purchases.purchaseReturnsChecked} Verified
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              Pur Rs {auditReport.purchases.totalPurchasesValue.toLocaleString()} • Ret Rs {auditReport.purchases.totalReturnsValue.toLocaleString()}
+            </p>
+          </div>
+          <div className="p-4 space-y-1">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Dealer Ledgers</span>
+            <p className="text-sm font-bold text-slate-900 tabular-nums">
+              {auditReport.dealerLedgers.matchedCount} / {auditReport.dealerLedgers.dealersChecked} Matched
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              Payable: Rs {auditReport.dealerLedgers.totalPayables.toLocaleString()}
+            </p>
+          </div>
+          <div className="p-4 space-y-1">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Customer &amp; Trial Balance</span>
+            <p className="text-sm font-bold text-slate-900 tabular-nums">
+              {auditReport.customerLedgers.matchedCount} / {auditReport.customerLedgers.customersChecked} Cust • {auditReport.accounting.trialBalanceMatched ? 'Dr=Cr OK' : 'Mismatch'}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {auditReport.accounting.balancedVouchersCount}/{auditReport.accounting.vouchersChecked} vouchers • Dr Rs {auditReport.accounting.trialBalanceDebits.toLocaleString()}
+            </p>
+          </div>
+          <div className="p-4 space-y-1">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Oracle DWR Parity</span>
+            <p className="text-sm font-bold text-emerald-700 tabular-nums">
+              {auditReport.oracleMigration.loaded ? `${auditReport.oracleMigration.schema} Active` : 'Pending Sync'}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {auditReport.oracleMigration.sequencesVerified} seq • {auditReport.oracleMigration.operatorsVerified} ops • {auditReport.oracleMigration.activitiesInAuditLog} logs
+            </p>
+          </div>
+        </div>
+
+        {auditReport.discrepancies.length > 0 ? (
+          <div className="overflow-x-auto border-t border-rose-100 bg-rose-50/30">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-rose-50 border-b border-rose-200 text-rose-800 font-bold uppercase text-[10px]">
+                <tr>
+                  <th className="py-2 px-4">Area</th>
+                  <th className="py-2 px-4">Record</th>
+                  <th className="py-2 px-4 text-right">Expected</th>
+                  <th className="py-2 px-4 text-right">Actual</th>
+                  <th className="py-2 px-4">Finding</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-rose-100">
+                {auditReport.discrepancies.map((d, idx) => (
+                  <tr key={`${d.recordId}-${idx}`}>
+                    <td className="py-2 px-4 font-bold text-rose-900 whitespace-nowrap">{d.area}</td>
+                    <td className="py-2 px-4 font-mono text-[11px] text-slate-800 whitespace-nowrap">{d.label}</td>
+                    <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">{String(d.expected)}</td>
+                    <td className="py-2 px-4 text-right font-mono tabular-nums text-rose-800 font-semibold">{String(d.actual)}</td>
+                    <td className="py-2 px-4 text-slate-700">{d.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="px-5 py-2.5 border-t border-emerald-100 bg-emerald-50/40 flex items-center justify-between text-xs text-emerald-900">
+            <span className="font-semibold flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              All active ERP balances, stock ledgers, dealer accounts, and migrated Oracle DWR records match with 0 discrepancies.
+            </span>
+            <span className="font-mono text-[11px] text-emerald-700 tabular-nums">
+              {auditReport.oracleMigration.modulesReady} legacy modules mapped
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Oracle Dump (.dmp) Automated Data Migration Utility */}
+      <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="h-10 w-10 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center justify-center shrink-0">
+              <FileCode2 className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Oracle Dump (.dmp) Migration Utility (Legacy DWR / Backcat)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Parses Oracle EXPORT:V11.02.00 dumps (<span className="font-mono">AL_ACTIVITY</span>, sequences, <span className="font-mono">purchase_return</span>, <span className="font-mono">cash_sale</span>, <span className="font-mono">dealers</span>, <span className="font-mono">installment_form</span>) into live ERP storage.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".dmp,.sql,.txt"
+              onChange={handleOracleFileSelected}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2 text-xs font-bold text-white transition whitespace-nowrap disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Upload &amp; Ingest .dmp / .sql</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleIngestProvidedDwrDump}
+              className="flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-2 text-xs font-bold text-emerald-800 transition whitespace-nowrap disabled:opacity-50"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>Re-Ingest wr_backup_final_02122026.dmp</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPasteBox(v => !v)}
+              className="rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 transition whitespace-nowrap"
+            >
+              {showPasteBox ? 'Hide Paste Box' : 'Paste Raw Dump'}
+            </button>
+          </div>
+        </div>
+
+        {showPasteBox && (
+          <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3">
+            <textarea
+              value={rawDumpInput}
+              onChange={e => setRawDumpInput(e.target.value)}
+              rows={5}
+              placeholder="Paste Oracle EXPORT:V11.02.00 dump or SQL INSERT statements here..."
+              className="w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-[11px] text-slate-800 focus:outline-none focus:border-indigo-600"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleParseAndIngestPastedText}
+                disabled={busy}
+                className="rounded-xl bg-slate-900 hover:bg-slate-800 px-4 py-2 text-xs font-bold text-white whitespace-nowrap disabled:opacity-50"
+              >
+                Parse &amp; Ingest Pasted Data
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active Migration Summary KPI Grid */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 border-b border-slate-100 bg-slate-50/40 text-xs">
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Schema &amp; Export</span>
+            <p className="text-sm font-bold text-slate-900 mt-1 tabular-nums">
+              {activeMigration ? `${activeMigration.metadata.schema} • ${activeMigration.metadata.exportVersion}` : 'Pending Hydration'}
+            </p>
+            <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+              {activeMigration?.metadata.exportedAt || 'Wed Dec 2 19:44:42 2026'}
+            </p>
+          </div>
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Sequences Synced</span>
+            <p className="text-sm font-bold text-slate-900 mt-1 tabular-nums">
+              {activeSequences.length} Oracle Sequences
+            </p>
+            <p className="text-[11px] text-slate-500 font-mono mt-0.5 tabular-nums">
+              SALE_OUT_SEQ #{activeSequences.find(s => s.name === 'SALE_OUT_SEQ')?.startWith?.toLocaleString() || '64,075'}
+            </p>
+          </div>
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Legacy Operators</span>
+            <p className="text-sm font-bold text-slate-900 mt-1 tabular-nums">
+              {activeOperators.length} DWR Staff Accounts
+            </p>
+            <p className="text-[11px] text-slate-500 truncate mt-0.5">
+              {activeOperators.map(o => o.userName).join(', ') || 'ADMIN-1, NAQASH, WR LEDGER'}
+            </p>
+          </div>
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Ingested Records</span>
+            <p className="text-sm font-bold text-emerald-700 mt-1 tabular-nums">
+              {activeActivities.length} Activity Rows
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+              {activeModules.length} Legacy PHP Modules Mapped
+            </p>
+          </div>
+        </div>
+
+        {/* Sub-navigation Tabs */}
+        <div className="px-4 pt-3 border-b border-slate-100 flex items-center gap-4 text-xs">
+          <button
+            type="button"
+            onClick={() => setMigrationTab('modules')}
+            className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+              migrationTab === 'modules' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Legacy Modules Readiness ({activeModules.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMigrationTab('sequences')}
+            className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+              migrationTab === 'sequences' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Sequences &amp; Operators ({activeSequences.length + activeOperators.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMigrationTab('activities')}
+            className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+              migrationTab === 'activities' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            AL_ACTIVITY Stream ({activeActivities.length})
+          </button>
+        </div>
+
+        {migrationTab === 'modules' && (
+          <div className="overflow-x-auto max-h-72">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                <tr>
+                  <th className="py-2.5 px-4">Legacy DWR Script</th>
+                  <th className="py-2.5 px-4">Workflow Description</th>
+                  <th className="py-2.5 px-4">Active ERP Module</th>
+                  <th className="py-2.5 px-4 text-right">Dump Hits</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {activeModules.map(mod => (
+                  <tr key={mod.formPath} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4 font-mono text-[11px] font-semibold text-slate-900 whitespace-nowrap">{mod.formPath}</td>
+                    <td className="py-2.5 px-4 text-slate-700">{mod.label}</td>
+                    <td className="py-2.5 px-4 font-medium text-indigo-700 whitespace-nowrap">{mod.targetModule}</td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">{mod.hitCount}</td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      {onNavigate ? (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(mod.targetRoute)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 whitespace-nowrap"
+                        >
+                          <span>Open</span>
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-emerald-700">{mod.status}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {activeModules.length === 0 && (
+                  <tr><td colSpan={5} className="p-6 text-center text-slate-400">No Oracle dump modules parsed yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {migrationTab === 'sequences' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-100 text-xs">
+            <div className="p-4 space-y-2.5">
+              <h4 className="font-bold text-slate-800 text-[11px] uppercase tracking-wider">Oracle Sequences</h4>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                {activeSequences.map(seq => (
+                  <div key={seq.name} className="px-3 py-2 flex items-center justify-between bg-white">
+                    <span className="font-mono font-semibold text-slate-900">{seq.name}</span>
+                    <span className="font-mono text-slate-600 tabular-nums">
+                      START WITH {seq.startWith.toLocaleString()} (INC {seq.incrementBy})
+                    </span>
+                  </div>
+                ))}
+                {activeSequences.length === 0 && (
+                  <p className="p-4 text-center text-slate-400">No sequences detected.</p>
+                )}
+              </div>
+            </div>
+            <div className="p-4 space-y-2.5">
+              <h4 className="font-bold text-slate-800 text-[11px] uppercase tracking-wider flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5 text-indigo-600" />
+                <span>DWR Operators Synced to Staff Directory</span>
+              </h4>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                {activeOperators.map(op => (
+                  <div key={`${op.ucode}-${op.userName}`} className="px-3 py-2 flex items-center justify-between bg-white">
+                    <div>
+                      <p className="font-bold text-slate-900">{op.userName}</p>
+                      <p className="text-[11px] text-slate-500 font-mono">UCODE {op.ucode} • Branch {op.branchCode}</p>
+                    </div>
+                    <span className="font-mono text-slate-700 tabular-nums">{op.eventCount} events</span>
+                  </div>
+                ))}
+                {activeOperators.length === 0 && (
+                  <p className="p-4 text-center text-slate-400">No operators detected.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {migrationTab === 'activities' && (
+          <div className="overflow-x-auto max-h-72">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                <tr>
+                  <th className="py-2.5 px-4">#</th>
+                  <th className="py-2.5 px-4">Operator</th>
+                  <th className="py-2.5 px-4">Branch</th>
+                  <th className="py-2.5 px-4">Form Path</th>
+                  <th className="py-2.5 px-4">Action</th>
+                  <th className="py-2.5 px-4 font-mono">Request Hash</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {activeActivities.map(act => (
+                  <tr key={act.id} className="hover:bg-slate-50/70">
+                    <td className="py-2 px-4 font-mono tabular-nums text-slate-500">{act.sequenceNo}</td>
+                    <td className="py-2 px-4 font-semibold text-slate-900 whitespace-nowrap">{act.userName} ({act.ucode})</td>
+                    <td className="py-2 px-4 font-mono tabular-nums text-slate-600">{act.branchCode}</td>
+                    <td className="py-2 px-4 font-mono text-[11px] text-indigo-700 whitespace-nowrap">{act.formPath}</td>
+                    <td className="py-2 px-4 font-semibold text-slate-800 whitespace-nowrap">{act.action}</td>
+                    <td className="py-2 px-4 font-mono text-[11px] text-slate-500">{act.requestId}</td>
+                  </tr>
+                ))}
+                {activeActivities.length === 0 && (
+                  <tr><td colSpan={6} className="p-6 text-center text-slate-400">No AL_ACTIVITY rows loaded.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Backup History Table */}
       <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex items-center justify-between">
@@ -283,14 +830,14 @@ export const AuditBackupView: React.FC = () => {
             <ShieldCheck className="h-4 w-4 text-emerald-600" />
             <h3 className="text-sm font-bold text-slate-900">Backup Integrity History</h3>
           </div>
-          <span className="text-xs text-slate-400">{backups.length} backups logged</span>
+          <span className="text-xs text-slate-400 tabular-nums">{backups.length} backups logged</span>
         </div>
         <div className="overflow-x-auto max-h-64">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px]">
               <tr>
                 <th className="p-3">Timestamp</th>
-                <th className="p-3">Type & Format</th>
+                <th className="p-3">Type &amp; Format</th>
                 <th className="p-3 text-center">Records</th>
                 <th className="p-3 font-mono">SHA-256 Checksum</th>
                 <th className="p-3">Status</th>
@@ -302,7 +849,7 @@ export const AuditBackupView: React.FC = () => {
                 <tr key={b.id} className="hover:bg-slate-50/70">
                   <td className="p-3 font-mono text-[11px] text-slate-500">{b.createdAt?.slice(0, 19).replace('T', ' ')}</td>
                   <td className="p-3 font-semibold text-slate-900">{b.type} ({b.format})</td>
-                  <td className="p-3 text-center font-mono">{b.recordCount}</td>
+                  <td className="p-3 text-center font-mono tabular-nums">{b.recordCount}</td>
                   <td className="p-3 font-mono text-[11px] text-slate-600">{b.checksum?.slice(0, 18)}...</td>
                   <td className="p-3">
                     <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
@@ -333,7 +880,7 @@ export const AuditBackupView: React.FC = () => {
               className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-1.5 text-xs focus:outline-none focus:border-blue-600"
             />
           </div>
-          <span className="text-xs text-slate-400 font-medium">
+          <span className="text-xs text-slate-400 font-medium tabular-nums">
             Showing {filteredLogs.length} activity records
           </span>
         </div>

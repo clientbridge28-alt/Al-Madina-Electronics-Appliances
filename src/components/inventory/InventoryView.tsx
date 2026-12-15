@@ -64,18 +64,7 @@ export const InventoryView: React.FC = () => {
   const [newProdModel, setNewProdModel] = useState('');
   const [newProdSku, setNewProdSku] = useState('');
   const [newProdBarcode, setNewProdBarcode] = useState('');
-  const [newProdCost, setNewProdCost] = useState<number>(0);
-  const [newProdWholesale, setNewProdWholesale] = useState<number>(0);
-  const [newProdRetail, setNewProdRetail] = useState<number>(0);
-  const [newProdOpeningStock, setNewProdOpeningStock] = useState<number>(0);
-  const [newProdStock, setNewProdStock] = useState<number>(10);
-  const [newProdMinStock, setNewProdMinStock] = useState<number>(3);
-  const [newProdReorderLevel, setNewProdReorderLevel] = useState<number>(5);
-  const [newProdWarranty, setNewProdWarranty] = useState<number>(12);
   const [newProdWarehouseId, setNewProdWarehouseId] = useState<string>(warehouses[0]?.id || 'WH-MAIN');
-  const [newProdEngineNo, setNewProdEngineNo] = useState('');
-  const [newProdChassisNo, setNewProdChassisNo] = useState('');
-  const [newProdRegNo, setNewProdRegNo] = useState('');
   const [newProdHasSerial, setNewProdHasSerial] = useState(true);
 
   // Stock Adjustment form
@@ -151,18 +140,7 @@ export const InventoryView: React.FC = () => {
     setNewProdModel('');
     setNewProdSku('');
     setNewProdBarcode('');
-    setNewProdCost(0);
-    setNewProdWholesale(0);
-    setNewProdRetail(0);
-    setNewProdOpeningStock(0);
-    setNewProdStock(10);
-    setNewProdMinStock(3);
-    setNewProdReorderLevel(5);
-    setNewProdWarranty(12);
     setNewProdWarehouseId(warehouses[0]?.id || 'WH-MAIN');
-    setNewProdEngineNo('');
-    setNewProdChassisNo('');
-    setNewProdRegNo('');
     setNewProdHasSerial(true);
     setShowAddModal(true);
   };
@@ -176,18 +154,7 @@ export const InventoryView: React.FC = () => {
     setNewProdModel(prod.modelNumber);
     setNewProdSku(prod.sku);
     setNewProdBarcode(prod.barcode);
-    setNewProdCost(prod.purchasePrice);
-    setNewProdWholesale(prod.wholesalePrice || 0);
-    setNewProdRetail(prod.retailPrice);
-    setNewProdOpeningStock(prod.openingStock || 0);
-    setNewProdStock(prod.stockQuantity);
-    setNewProdMinStock(prod.minStockLevel);
-    setNewProdReorderLevel(prod.reorderLevel ?? prod.minStockLevel);
-    setNewProdWarranty(prod.warrantyMonths);
     setNewProdWarehouseId(prod.warehouseId || warehouses[0]?.id || 'WH-MAIN');
-    setNewProdEngineNo(prod.engineNumber || '');
-    setNewProdChassisNo(prod.chassisNumber || '');
-    setNewProdRegNo(prod.registrationNumber || '');
     setNewProdHasSerial(prod.hasSerialTracking);
     setShowAddModal(true);
   };
@@ -196,30 +163,45 @@ export const InventoryView: React.FC = () => {
     e.preventDefault();
     setModalError(null);
     const chosenWh = warehouses.find(w => w.id === newProdWarehouseId);
+    const suffix = Date.now().toString().slice(-5);
+    const cleanBrand = newProdBrand.trim() || 'General';
+    const cleanModel = newProdModel.trim() || 'STD';
+    const cleanSku = newProdSku.trim() || `SKU-${suffix}`;
+    const fallbackTitle =
+      [newProdBrand.trim(), newProdModel.trim()].filter(Boolean).join(' ') ||
+      newProdSku.trim() ||
+      `${newProdCategory} #${suffix}`;
+    const cleanName = newProdName.trim() || fallbackTitle;
+
+    const baseCost = editingProduct ? editingProduct.purchasePrice : 0;
+    const baseRetail = editingProduct ? editingProduct.retailPrice : 0;
+    const baseOpening = editingProduct ? (editingProduct.openingStock ?? 0) : 0;
+    const baseStock = editingProduct ? editingProduct.stockQuantity : 0;
+    const baseMinStock = editingProduct ? editingProduct.minStockLevel : 0;
+    const baseReorder = editingProduct ? (editingProduct.reorderLevel ?? editingProduct.minStockLevel) : 0;
+    const baseWarranty = editingProduct ? editingProduct.warrantyMonths : 0;
+
     const payload: Product = {
       ...(editingProduct || {}),
-      id: editingProduct ? editingProduct.id : `PROD-${Date.now().toString().slice(-4)}`,
-      name: newProdName.trim(),
-      category: newProdCategory,
-      brand: newProdBrand.trim(),
-      modelNumber: newProdModel.trim(),
-      sku: newProdSku.trim() || `SKU-${Date.now().toString().slice(-4)}`,
+      id: editingProduct ? editingProduct.id : `PROD-${suffix}`,
+      name: cleanName,
+      category: newProdCategory || 'Home Appliances',
+      brand: cleanBrand,
+      modelNumber: cleanModel,
+      sku: cleanSku,
       barcode: newProdBarcode.trim() || `${Math.floor(100000000000 + Math.random() * 900000000000)}`,
       unit: editingProduct?.unit || 'Unit',
-      purchasePrice: newProdCost,
-      wholesalePrice: newProdWholesale > 0 ? newProdWholesale : undefined,
-      retailPrice: newProdRetail,
-      minSalePrice: editingProduct?.minSalePrice || Math.round(newProdCost * 1.05),
-      openingStock: newProdOpeningStock,
-      stockQuantity: newProdStock,
-      minStockLevel: newProdMinStock,
-      reorderLevel: newProdReorderLevel,
-      warrantyMonths: newProdWarranty,
+      purchasePrice: baseCost,
+      ...(editingProduct?.wholesalePrice !== undefined ? { wholesalePrice: editingProduct.wholesalePrice } : {}),
+      retailPrice: baseRetail,
+      minSalePrice: editingProduct?.minSalePrice ?? baseRetail,
+      openingStock: baseOpening,
+      stockQuantity: baseStock,
+      minStockLevel: baseMinStock,
+      reorderLevel: baseReorder,
+      warrantyMonths: baseWarranty,
       warehouseId: chosenWh?.id || newProdWarehouseId || undefined,
       warehouseName: chosenWh?.name || editingProduct?.warehouseName || 'Main Showroom',
-      engineNumber: newProdEngineNo.trim() || undefined,
-      chassisNumber: newProdChassisNo.trim() || undefined,
-      registrationNumber: newProdRegNo.trim() || undefined,
       hasSerialTracking: newProdHasSerial,
       serials: editingProduct?.serials || [],
     };
@@ -237,9 +219,10 @@ export const InventoryView: React.FC = () => {
     e.preventDefault();
     if (!selectedProduct) return;
     setModalError(null);
-    const finalDelta = adjustType === 'In' ? adjustQty : -adjustQty;
+    const qty = Math.max(1, Math.round(Number(adjustQty) || 1));
+    const finalDelta = adjustType === 'In' ? qty : -qty;
     try {
-      adjustProductStock(selectedProduct.id, finalDelta, adjustReason, {
+      adjustProductStock(selectedProduct.id, finalDelta, adjustReason.trim() || 'Manual stock adjustment', {
         adjustmentType: adjustmentCategory,
         allowNegativeStock: isOwner && allowNegativeOverride,
       });
@@ -254,11 +237,11 @@ export const InventoryView: React.FC = () => {
   const handleSaveTransfer = (e: React.FormEvent) => {
     e.preventDefault();
     setModalError(null);
-    const fromWh = warehouses.find(w => w.id === transferFromWh);
-    const toWh = warehouses.find(w => w.id === transferToWh);
-    const prod = products.find(p => p.id === transferProductId);
+    const fromWh = warehouses.find(w => w.id === transferFromWh) || warehouses[0];
+    const toWh = warehouses.find(w => w.id === transferToWh) || warehouses[1] || warehouses[0];
+    const prod = products.find(p => p.id === transferProductId) || products[0];
     if (!prod || !fromWh || !toWh) {
-      setModalError('Select a product, source warehouse, and destination warehouse.');
+      setModalError('Add at least one product and two warehouses before transferring stock.');
       return;
     }
 
@@ -272,7 +255,7 @@ export const InventoryView: React.FC = () => {
         fromWarehouseName: fromWh.name,
         toWarehouseId: toWh.id,
         toWarehouseName: toWh.name,
-        quantity: transferQty,
+        quantity: Math.max(1, Math.round(Number(transferQty) || 1)),
         notes: transferNotes,
       });
       setShowTransferModal(false);
@@ -286,11 +269,12 @@ export const InventoryView: React.FC = () => {
 
   const handleSaveWarehouse = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!whName.trim() || !whCode.trim()) return;
+    const resolvedName = whName.trim() || whLocation.trim() || `Showroom Godown ${warehouses.length + 1}`;
+    const resolvedCode = (whCode.trim() || resolvedName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || `WH${warehouses.length + 1}`).toUpperCase();
     const saved: Warehouse = saveWarehouse({
-      id: `WH-${whCode.trim().toUpperCase()}`,
-      name: whName.trim(),
-      code: whCode.trim().toUpperCase(),
+      id: `WH-${resolvedCode}`,
+      name: resolvedName,
+      code: resolvedCode,
       city: whLocation.trim() || 'Lahore',
       address: whLocation.trim() || 'Showroom Branch',
       isDefault: warehouses.length === 0,
@@ -815,22 +799,24 @@ export const InventoryView: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleSaveProduct} className="space-y-3.5 text-xs">
+            <form onSubmit={handleSaveProduct} noValidate className="space-y-4 text-xs">
+              <div className="rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-[11px] text-blue-900">
+                Catalog Item Only — Enter stock quantities, rates, and Engine/Chassis numbers on Purchase Invoices and Cash/Sale Invoices.
+              </div>
               <div>
-                <label className="block text-slate-700 font-medium mb-1">Product Commercial Title *</label>
+                <label className="block text-slate-700 font-medium mb-1">Product Name</label>
                 <input
                   type="text"
-                  required
                   value={newProdName}
                   onChange={e => setNewProdName(e.target.value)}
-                  placeholder="e.g. Dawlance Chrome 91996 Inverter Refrigerator"
+                  placeholder="e.g. Dawlance Inverter Refrigerator (optional)"
                   className="w-full rounded-xl border border-slate-200 p-2.5 focus:outline-none focus:border-blue-600"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-medium mb-1">Category *</label>
+                  <label className="block text-slate-700 font-medium mb-1">Category</label>
                   <select
                     value={newProdCategory}
                     onChange={e => setNewProdCategory(e.target.value)}
@@ -841,18 +827,18 @@ export const InventoryView: React.FC = () => {
                     <option value="LED TVs">LED TVs</option>
                     <option value="Deep Freezers">Deep Freezers</option>
                     <option value="Washing Machines">Washing Machines</option>
-                    <option value="Mobiles">Mobiles & Tablets</option>
-                    <option value="Laptops">Laptops & Computers</option>
+                    <option value="Fans & Cooling">Fans &amp; Cooling</option>
+                    <option value="Mobiles">Mobiles &amp; Tablets</option>
+                    <option value="Laptops">Laptops &amp; Computers</option>
                     <option value="Motorcycles">Motorcycles</option>
                     <option value="Home Appliances">Home Appliances</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-slate-700 font-medium mb-1">Brand *</label>
+                  <label className="block text-slate-700 font-medium mb-1">Brand</label>
                   <input
                     type="text"
-                    required
                     value={newProdBrand}
                     onChange={e => setNewProdBrand(e.target.value)}
                     placeholder="Haier, Dawlance, Samsung..."
@@ -877,15 +863,14 @@ export const InventoryView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-medium mb-1">Model Number *</label>
+                  <label className="block text-slate-700 font-medium mb-1">Model Number</label>
                   <input
                     type="text"
-                    required
                     value={newProdModel}
                     onChange={e => setNewProdModel(e.target.value)}
-                    placeholder="e.g. HSU-18HFT"
+                    placeholder="e.g. HSU-18HFT (optional)"
                     className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
                   />
                 </div>
@@ -895,7 +880,7 @@ export const InventoryView: React.FC = () => {
                     type="text"
                     value={newProdSku}
                     onChange={e => setNewProdSku(e.target.value)}
-                    placeholder="e.g. HAE-AC-18"
+                    placeholder="Auto-generated if blank"
                     className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
                   />
                 </div>
@@ -906,121 +891,6 @@ export const InventoryView: React.FC = () => {
                     value={newProdBarcode}
                     onChange={e => setNewProdBarcode(e.target.value)}
                     placeholder="Auto-generated if blank"
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Purchase Cost (₨) *</label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={newProdCost || ''}
-                    onChange={e => setNewProdCost(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Wholesale Price (₨)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newProdWholesale || ''}
-                    onChange={e => setNewProdWholesale(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Retail Price (₨) *</label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={newProdRetail || ''}
-                    onChange={e => setNewProdRetail(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-semibold"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Opening Stock</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newProdOpeningStock}
-                    onChange={e => setNewProdOpeningStock(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Current Stock</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newProdStock}
-                    onChange={e => setNewProdStock(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Reorder Level</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newProdReorderLevel}
-                    onChange={e => {
-                      const val = Number(e.target.value);
-                      setNewProdReorderLevel(val);
-                      setNewProdMinStock(val);
-                    }}
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Warranty (Mo)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newProdWarranty}
-                    onChange={e => setNewProdWarranty(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Engine Number (Optional)</label>
-                  <input
-                    type="text"
-                    value={newProdEngineNo}
-                    onChange={e => setNewProdEngineNo(e.target.value)}
-                    placeholder="e.g. ENG-70-9911"
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Chassis Number (Optional)</label>
-                  <input
-                    type="text"
-                    value={newProdChassisNo}
-                    onChange={e => setNewProdChassisNo(e.target.value)}
-                    placeholder="e.g. CHS-2026-441"
-                    className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Registration # / Gaari No</label>
-                  <input
-                    type="text"
-                    value={newProdRegNo}
-                    onChange={e => setNewProdRegNo(e.target.value)}
-                    placeholder="e.g. LEA-26-1042"
                     className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
                   />
                 </div>
@@ -1042,11 +912,11 @@ export const InventoryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="flex-1 rounded-xl border border-slate-200 py-2.5 font-medium text-slate-600 hover:bg-slate-50"
+                  className="flex-1 rounded-xl border border-slate-200 py-2.5 font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="flex-1 rounded-xl bg-blue-600 py-2.5 font-bold text-white hover:bg-blue-700">
+                <button type="submit" className="flex-1 rounded-xl bg-blue-600 py-2.5 font-bold text-white hover:bg-blue-700 whitespace-nowrap">
                   {editingProduct ? 'Save Product Updates' : 'Save Product to Catalog'}
                 </button>
               </div>
@@ -1076,7 +946,7 @@ export const InventoryView: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleSaveAdjustment} className="space-y-3 text-xs">
+            <form onSubmit={handleSaveAdjustment} noValidate className="space-y-3 text-xs">
               <div>
                 <label className="block text-slate-700 font-medium mb-1">Adjustment Classification</label>
                 <select
@@ -1121,7 +991,6 @@ export const InventoryView: React.FC = () => {
                 <input
                   type="number"
                   min={1}
-                  required
                   value={adjustQty}
                   onChange={e => setAdjustQty(Number(e.target.value))}
                   className="w-full rounded-xl border border-slate-200 p-2.5 font-mono text-sm font-bold"
@@ -1132,7 +1001,6 @@ export const InventoryView: React.FC = () => {
                 <label className="block text-slate-700 font-medium mb-1">Reason for Adjustment</label>
                 <input
                   type="text"
-                  required
                   value={adjustReason}
                   onChange={e => setAdjustReason(e.target.value)}
                   placeholder="e.g. Damaged in transit, Display rack movement"
@@ -1185,11 +1053,10 @@ export const InventoryView: React.FC = () => {
                 <span>{modalError}</span>
               </div>
             )}
-            <form onSubmit={handleSaveTransfer} className="space-y-3 text-xs">
+            <form onSubmit={handleSaveTransfer} noValidate className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Product *</label>
+                <label className="block font-semibold text-slate-700 mb-1">Product</label>
                 <select
-                  required
                   value={transferProductId}
                   onChange={e => setTransferProductId(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
@@ -1205,9 +1072,8 @@ export const InventoryView: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">From Warehouse *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">From Warehouse</label>
                   <select
-                    required
                     value={transferFromWh}
                     onChange={e => setTransferFromWh(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
@@ -1221,9 +1087,8 @@ export const InventoryView: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">To Warehouse *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">To Warehouse</label>
                   <select
-                    required
                     value={transferToWh}
                     onChange={e => setTransferToWh(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
@@ -1239,11 +1104,10 @@ export const InventoryView: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Quantity *</label>
+                <label className="block font-semibold text-slate-700 mb-1">Quantity</label>
                 <input
                   type="number"
                   min={1}
-                  required
                   value={transferQty}
                   onChange={e => setTransferQty(Number(e.target.value))}
                   className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-bold"
@@ -1303,20 +1167,18 @@ export const InventoryView: React.FC = () => {
               ))}
             </div>
 
-            <form onSubmit={handleSaveWarehouse} className="space-y-3 text-xs pt-2 border-t border-slate-100">
+            <form onSubmit={handleSaveWarehouse} noValidate className="space-y-3 text-xs pt-2 border-t border-slate-100">
               <p className="font-bold text-slate-700">Add New Warehouse / Godown</p>
               <div className="grid grid-cols-3 gap-2">
                 <input
                   type="text"
-                  required
-                  placeholder="Code (e.g. GDN1)"
+                  placeholder="Code (optional)"
                   value={whCode}
                   onChange={e => setWhCode(e.target.value)}
                   className="rounded-xl border border-slate-200 p-2 font-mono"
                 />
                 <input
                   type="text"
-                  required
                   placeholder="Warehouse Name"
                   value={whName}
                   onChange={e => setWhName(e.target.value)}

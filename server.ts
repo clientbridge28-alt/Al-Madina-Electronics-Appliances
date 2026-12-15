@@ -2182,12 +2182,299 @@ async function startServer() {
     }
   });
 
+  // ---------------- FULL-MONTH FORM SUBMISSIONS PERSISTENCE ----------------
+  const formsDataDir = path.join(__dirname, '.erp-data');
+  const formsDataFile = path.join(formsDataDir, 'monthly-forms.json');
+  const VALID_FORM_TYPES = new Set(['Sale Invoice', 'Wholesale', 'Installment']);
+  let formsWriteQueue: Promise<void> = Promise.resolve();
+
+  const sanitizeFormId = (raw: unknown): string => {
+    const cleaned = String(raw || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 128);
+    return cleaned || `FRM_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+  };
+
+  const readMonthlyFormsDisk = async (): Promise<any[]> => {
+    try {
+      const raw = await fs.promises.readFile(formsDataFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeMonthlyFormsDisk = async (forms: any[]): Promise<void> => {
+    const task = formsWriteQueue.then(async () => {
+      await fs.promises.mkdir(formsDataDir, { recursive: true });
+      const tmpPath = `${formsDataFile}.${process.pid}.${Date.now()}.tmp`;
+      await fs.promises.writeFile(tmpPath, JSON.stringify(forms.slice(0, 10000), null, 2), 'utf8');
+      await fs.promises.rename(tmpPath, formsDataFile);
+    });
+    formsWriteQueue = task.catch(() => {});
+    return task;
+  };
+
+  app.get('/api/forms', async (req: Request, res: Response) => {
+    try {
+      const monthParam = String(req.query.month || 'all').trim();
+      const allForms = await readMonthlyFormsDisk();
+      const filtered =
+        !monthParam || monthParam === 'all'
+          ? allForms
+          : allForms.filter((f: any) => String(f?.monthKey || String(f?.date || '').slice(0, 7)) === monthParam);
+      filtered.sort((a: any, b: any) =>
+        String(b?.submittedAt || b?.date || '').localeCompare(String(a?.submittedAt || a?.date || ''))
+      );
+      res.json({ forms: filtered, count: filtered.length });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not load monthly forms.' });
+    }
+  });
+
+  app.post('/api/forms', async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const formType = String(body.formType || '').trim();
+      if (!VALID_FORM_TYPES.has(formType)) {
+        res.status(400).json({ error: 'formType must be Sale Invoice, Wholesale, or Installment.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const rawDate = String(body.date || nowIso.slice(0, 10)).trim().slice(0, 10);
+      const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : nowIso.slice(0, 10);
+      const monthKey = /^\d{4}-\d{2}$/.test(String(body.monthKey || '').trim())
+        ? String(body.monthKey).trim()
+        : dateStr.slice(0, 7);
+
+      const missingFields = Array.isArray(body.missingFields)
+        ? body.missingFields.map((x: unknown) => String(x || '').trim().slice(0, 64)).filter(Boolean).slice(0, 20)
+        : [];
+      const completionStatus = missingFields.length > 0 || body.completionStatus === 'Partial' ? 'Partial' : 'Complete';
+
+      const id = sanitizeFormId(body.id);
+      const safeTotal = Math.max(0, Number(body.totalAmount) || 0);
+      const safePaid = Math.max(0, Number(body.paidAmount) || 0);
+      const safeBalance =
+        body.balanceAmount !== undefined
+          ? Math.max(0, Number(body.balanceAmount) || 0)
+          : Math.max(0, safeTotal - safePaid);
+
+      let safeRawPayload: Record<string, any> | undefined;
+      if (body.rawPayload && typeof body.rawPayload === 'object' && !Array.isArray(body.rawPayload)) {
+        const serialized = JSON.stringify(body.rawPayload);
+        if (serialized.length <= 16384) {
+          safeRawPayload = body.rawPayload;
+        }
+      }
+
+      const record = {
+        id,
+        orgId: ORG_ID,
+        createdByUid: sanitizeFormId(body.createdByUid || 'open-access-admin'),
+        formType,
+        refNumber: String(body.refNumber || `FRM-${Date.now().toString().slice(-6)}`).trim().slice(0, 64),
+        date: dateStr,
+        monthKey,
+        submittedAt: String(body.submittedAt || nowIso).slice(0, 64),
+        updatedAt: nowIso,
+        completionStatus,
+        missingFields,
+        customerName: String(body.customerName || 'Walk-in / Partial Entry').trim().slice(0, 160),
+        customerPhone: String(body.customerPhone || '').trim().slice(0, 40) || undefined,
+        productSummary: String(body.productSummary || 'Manual / Partial Entry').trim().slice(0, 400),
+        itemCount: Math.max(0, Math.round(Number(body.itemCount) || 0)),
+        totalAmount: Math.round(safeTotal * 100) / 100,
+        paidAmount: Math.round(safePaid * 100) / 100,
+        balanceAmount: Math.round(safeBalance * 100) / 100,
+        paymentMethod: String(body.paymentMethod || 'Cash').trim().slice(0, 40),
+        notes: String(body.notes || '').trim().slice(0, 500) || undefined,
+        linkedRecordId: body.linkedRecordId ? String(body.linkedRecordId).trim().slice(0, 128) : undefined,
+        createdBy: String(body.createdBy || 'Showroom User').trim().slice(0, 120),
+        ...(safeRawPayload ? { rawPayload: safeRawPayload } : {}),
+      };
+
+      const existing = await readMonthlyFormsDisk();
+      const idx = existing.findIndex((f: any) => f?.id === id);
+      if (idx >= 0) {
+        existing[idx] = record;
+      } else {
+        existing.unshift(record);
+      }
+      await writeMonthlyFormsDisk(existing);
+
+      res.status(201).json({ saved: true, form: record });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not persist monthly form.' });
+    }
+  });
+
+  app.delete('/api/forms/:id', async (req: Request, res: Response) => {
+    try {
+      const targetId = sanitizeFormId(req.params.id);
+      const existing = await readMonthlyFormsDisk();
+      const next = existing.filter((f: any) => f?.id !== targetId);
+      await writeMonthlyFormsDisk(next);
+      res.json({ deleted: true, id: targetId });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not delete form submission.' });
+    }
+  });
+
+  // ---------------- ORACLE DUMP (.DMP) MIGRATION PERSISTENCE ----------------
+  const migrationDataFile = path.join(formsDataDir, 'oracle-migration.json');
+  let migrationWriteQueue: Promise<void> = Promise.resolve();
+
+  const readOracleMigrationDisk = async (): Promise<any | null> => {
+    try {
+      const raw = await fs.promises.readFile(migrationDataFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeOracleMigrationDisk = async (payload: any): Promise<void> => {
+    const task = migrationWriteQueue.then(async () => {
+      await fs.promises.mkdir(formsDataDir, { recursive: true });
+      const tmpPath = `${migrationDataFile}.${process.pid}.${Date.now()}.tmp`;
+      await fs.promises.writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+      await fs.promises.rename(tmpPath, migrationDataFile);
+    });
+    migrationWriteQueue = task.catch(() => {});
+    return task;
+  };
+
+  app.get('/api/migration/oracle-dmp', async (_req: Request, res: Response) => {
+    try {
+      const migration = await readOracleMigrationDisk();
+      res.json({ migration });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not load Oracle migration snapshot.' });
+    }
+  });
+
+  app.post('/api/migration/oracle-dmp', async (req: Request, res: Response) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body) || !body.metadata) {
+        res.status(400).json({ error: 'Invalid Oracle migration snapshot payload.' });
+        return;
+      }
+      const serialized = JSON.stringify(body);
+      if (serialized.length > 5 * 1024 * 1024) {
+        res.status(413).json({ error: 'Migration snapshot exceeds 5 MB storage cap.' });
+        return;
+      }
+      const sanitized = {
+        version: 1,
+        sourceName: String(body.sourceName || 'wr_backup_final_02122026.dmp').slice(0, 260),
+        migratedAt: String(body.migratedAt || new Date().toISOString()).slice(0, 64),
+        metadata: {
+          exportVersion: String(body.metadata.exportVersion || 'V11.02.00').slice(0, 40),
+          schema: String(body.metadata.schema || 'DWR').slice(0, 40),
+          tablespace: String(body.metadata.tablespace || 'USERS').slice(0, 40),
+          exportedAt: String(body.metadata.exportedAt || '').slice(0, 80),
+          dumpPath: String(body.metadata.dumpPath || '').slice(0, 260),
+          oracleDbName: String(body.metadata.oracleDbName || 'ORCL').slice(0, 40),
+          instScn: String(body.metadata.instScn || '').slice(0, 40),
+        },
+        sequences: Array.isArray(body.sequences) ? body.sequences.slice(0, 200) : [],
+        operators: Array.isArray(body.operators) ? body.operators.slice(0, 200) : [],
+        moduleCatalog: Array.isArray(body.moduleCatalog) ? body.moduleCatalog.slice(0, 200) : [],
+        counts: body.counts && typeof body.counts === 'object' ? body.counts : {},
+        activities: Array.isArray(body.activities) ? body.activities.slice(0, 2000) : [],
+      };
+      await writeOracleMigrationDisk(sanitized);
+      res.status(201).json({ saved: true, migration: sanitized });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not persist Oracle migration snapshot.' });
+    }
+  });
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
   });
 
   // ---------------- VITE DEV MIDDLEWARE OR PRODUCTION STATIC ----------------
   if (process.env.NODE_ENV !== 'production') {
+    const viteNoWsClientModule = `
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+let lastInsertedStyle;
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll(\`link[rel="stylesheet"][data-vite-dev-id="\${CSS.escape(id)}"]\`).forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${search ? "&" + search.slice(1) : ""}\${hash || ""}\`;
+}
+export class ErrorOverlay extends HTMLElement {
+  constructor(err) {
+    super();
+    this.err = err;
+  }
+  close() {
+    this.remove();
+  }
+}
+`;
     const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
       createViteServer({
         mode: 'development',
@@ -2200,6 +2487,13 @@ async function startServer() {
     });
     app.use(async (req, res, next) => {
       try {
+        if (req.path === '/@vite/client' || req.path === `${GH_PAGES_BASE}/@vite/client`) {
+          res.status(200);
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(viteNoWsClientModule);
+          return;
+        }
         const vite = await vitePromise;
         vite.middlewares(req, res, next);
       } catch (err) {

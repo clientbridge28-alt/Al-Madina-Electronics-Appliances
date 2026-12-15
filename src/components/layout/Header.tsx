@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Search, Bell, UserCheck, ShoppingCart,
+  Search, Bell, ShoppingCart,
   UserPlus, Shield, ChevronDown,
   AlertTriangle, Store, Cloud, ShieldCheck, KeyRound, Sparkles
 } from 'lucide-react';
@@ -26,8 +26,6 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSearch,
   onNavigate,
   onOpenQuickSale,
-  onOpenQuickVisitor,
-  onOpenQuickAttendance,
   onOpenAiAssistant,
 }) => {
   const {
@@ -59,28 +57,28 @@ export const Header: React.FC<HeaderProps> = ({
   const syncError = getLastCloudSyncError();
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-slate-200 bg-white/95 px-4 sm:px-6 backdrop-blur-md no-print [font-family:Georgia] italic">
+    <header className="sticky top-0 z-30 flex min-h-16 w-full items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 sm:px-6 py-2 backdrop-blur-md no-print [font-family:Georgia] italic">
       {/* Left: Showroom Identity */}
-      <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 text-white shadow-md shadow-blue-500/20">
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 text-white shadow-md shadow-blue-500/20">
           <Store className="h-5 w-5" />
         </div>
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight leading-tight">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight leading-tight whitespace-nowrap truncate">
               WR Electronics Official!
             </h1>
             <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 whitespace-nowrap shrink-0"
               title="Live Cloud Firestore Production Workspace"
             >
-              <ShieldCheck className="h-3 w-3 text-emerald-600" />
+              <ShieldCheck className="h-3 w-3 text-emerald-600 shrink-0" />
               <span>Live Cloud ERP</span>
             </span>
 
             {cloudStatus.isConfigured && (
               <span
-                className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap shrink-0 ${
                   syncError
                     ? 'bg-rose-50 text-rose-800 border-rose-300'
                     : connectionStatus.online
@@ -89,38 +87,38 @@ export const Header: React.FC<HeaderProps> = ({
                 }`}
                 title={syncError || connectionStatus.message || cloudStatus.details}
               >
-                <Cloud className={`h-3 w-3 ${syncError ? 'text-rose-600' : connectionStatus.online ? 'text-blue-600' : 'text-amber-600'}`} />
+                <Cloud className={`h-3 w-3 shrink-0 ${syncError ? 'text-rose-600' : connectionStatus.online ? 'text-blue-600' : 'text-amber-600'}`} />
                 <span>{syncError ? 'Sync Error' : connectionStatus.online ? 'Synced' : 'Pending Sync'}</span>
               </span>
             )}
           </div>
-          <p className="text-[11px] text-slate-500 hidden sm:block">
+          <p className="text-[11px] text-slate-500 hidden sm:block truncate max-w-[260px] lg:max-w-none">
             {settings.city} • Fiscal Year 2026-27 • Currency: {settings.currency} (₨)
           </p>
         </div>
       </div>
 
       {/* Center: Global Search Bar */}
-      <div className="hidden md:flex items-center flex-1 max-w-md mx-6">
+      <div className="hidden lg:flex items-center flex-1 min-w-0 max-w-md mx-4">
         <button
           onClick={onOpenSearch}
-          className="flex w-full h-[65.4537px] items-center justify-between rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-400 hover:border-slate-300 hover:bg-slate-100/70 transition shadow-xs text-left"
+          className="flex w-full h-10 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-400 hover:border-slate-300 hover:bg-slate-100/70 transition shadow-xs text-left min-w-0"
         >
-          <div className="flex items-center gap-2">
-            <Search className="h-4 w-4 text-slate-400" />
-            <span>Search serial numbers, models, customers, invoices...</span>
+          <div className="flex items-center gap-2 min-w-0">
+            <Search className="h-4 w-4 text-slate-400 shrink-0" />
+            <span className="truncate">Search serial numbers, models, customers, invoices...</span>
           </div>
-          <kbd className="px-2 py-0.5 text-[10px] font-mono text-slate-500 bg-white rounded border border-slate-200 shadow-2xs">
+          <kbd className="px-2 py-0.5 text-[10px] font-mono text-slate-500 bg-white rounded border border-slate-200 shadow-2xs shrink-0">
             Ctrl K
           </kbd>
         </button>
       </div>
 
       {/* Right: Quick Actions, Notifications & Active Profile */}
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
         <button
           onClick={onOpenSearch}
-          className="md:hidden p-2 text-slate-500 hover:bg-slate-100 rounded-lg"
+          className="lg:hidden p-2 text-slate-500 hover:bg-slate-100 rounded-lg shrink-0"
           title="Search"
         >
           <Search className="h-5 w-5" />
@@ -129,32 +127,10 @@ export const Header: React.FC<HeaderProps> = ({
         {can('pos', 'CREATE') && (
           <button
             onClick={onOpenQuickSale}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition active:scale-98"
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition active:scale-98 whitespace-nowrap shrink-0"
           >
-            <ShoppingCart className="h-3.5 w-3.5" />
-            <span>New Sale (POS)</span>
-          </button>
-        )}
-
-        {can('visitors', 'CREATE') && (
-          <button
-            onClick={onOpenQuickVisitor}
-            className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition"
-            title="Visitor Check-In"
-          >
-            <UserPlus className="h-3.5 w-3.5 text-emerald-600" />
-            <span>Visitor ({insideVisitors} In)</span>
-          </button>
-        )}
-
-        {can('attendance', 'CREATE') && (
-          <button
-            onClick={onOpenQuickAttendance}
-            className="hidden xl:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition whitespace-nowrap shrink-0"
-            title="Staff Attendance"
-          >
-            <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
-            <span>Attendance</span>
+            <ShoppingCart className="h-3.5 w-3.5 shrink-0" />
+            <span>New Sale Form</span>
           </button>
         )}
 
@@ -164,7 +140,7 @@ export const Header: React.FC<HeaderProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-900 hover:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs transition whitespace-nowrap shrink-0"
             title="ERP Business Assistant"
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">AI Assistant</span>
           </button>
         )}
@@ -254,19 +230,19 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="relative">
           <button
             onClick={() => setShowProfileDropdown(!showProfileDropdown)}
-            className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-1.5 sm:px-2.5 hover:bg-slate-100 transition shadow-2xs"
+            className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-1.5 sm:px-2.5 hover:bg-slate-100 transition shadow-2xs shrink-0"
           >
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-100 text-blue-700 font-bold text-xs">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-blue-700 font-bold text-xs">
               {displayName.charAt(0)}
             </div>
-            <div className="text-left hidden md:block">
-              <p className="text-xs font-semibold text-slate-800 leading-tight">{displayName}</p>
-              <div className="flex items-center gap-1">
-                <Shield className="h-2.5 w-2.5 text-blue-600" />
-                <span className="text-[10px] font-medium text-blue-600">{displayRole}</span>
+            <div className="text-left hidden md:block min-w-0 max-w-[140px]">
+              <p className="text-xs font-semibold text-slate-800 leading-tight truncate">{displayName}</p>
+              <div className="flex items-center gap-1 whitespace-nowrap">
+                <Shield className="h-2.5 w-2.5 text-blue-600 shrink-0" />
+                <span className="text-[10px] font-medium text-blue-600 truncate">{displayRole}</span>
               </div>
             </div>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
           </button>
 
           {showProfileDropdown && (

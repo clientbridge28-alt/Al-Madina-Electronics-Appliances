@@ -1270,11 +1270,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let authSettled = false;
     let unsubAuth: (() => void) | null = null;
 
-    testConnection()
-      .then(res => {
-        if (isMounted) setConnectionStatus(res);
-      })
-      .catch(() => {});
+    let retryConnectionTimer: ReturnType<typeof setTimeout> | undefined;
+    const runConnectionCheck = (allowRetry: boolean) => {
+      testConnection()
+        .then(res => {
+          if (!isMounted) return;
+          setConnectionStatus(res);
+          if (!res.online && allowRetry) {
+            retryConnectionTimer = setTimeout(() => {
+              if (isMounted) runConnectionCheck(false);
+            }, 15000);
+          }
+        })
+        .catch(() => {});
+    };
+
+    runConnectionCheck(true);
+
+    const handleOnline = () => {
+      if (isMounted) runConnectionCheck(false);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
 
     const startupWatchdog = setTimeout(() => {
       if (!isMounted || authSettled) return;
@@ -1366,6 +1384,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       isMounted = false;
       clearTimeout(startupWatchdog);
+      if (retryConnectionTimer !== undefined) clearTimeout(retryConnectionTimer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+      }
       unsubAuth?.();
       cleanupSubscriptions();
     };

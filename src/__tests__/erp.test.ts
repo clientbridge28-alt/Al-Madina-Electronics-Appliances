@@ -67,11 +67,14 @@ import {
   createStockTransfer,
   createVoucher,
   deleteCustomer,
+  deleteFormSubmissionRecord,
   deleteProduct,
   deleteSupplier,
   deleteTask,
+  ensureWholesaleCustomerFromSupplier,
   getAuditLogs,
   getAdminLoginAudits,
+  getFormSubmissions,
   getSettings,
   logAuditAction,
   saveSettings,
@@ -83,26 +86,37 @@ import {
   getCustomerById,
   getCustomerLedgerEntries,
   getDatabaseSnapshot,
+  getEmployees,
   getGeneralLedgerEntries,
   getHeadWiseBalanceReport,
+  getInstallmentAccounts,
   getInstallmentCommitments,
   getInstallmentReportsData,
   getInventoryReportsData,
   getItemStockLedger,
   getProductById,
+  getPurchaseReturns,
+  getSales,
   getSupplierById,
+  getSuppliers,
   getSupplierLedgerEntries,
   getTasks,
   getUnpaidOverdueMonthsCount,
   getVouchers,
+  getNextSaleSequenceRef,
+  getOracleMigrationSnapshot,
+  hydrateOracleMigrationFromStorage,
+  ingestOracleDumpMigration,
   importDatabaseJSON,
   isDemoMode,
   receiveInstallmentPayment,
+  submitMonthlyFormRecord,
   reconcileCheque,
   recordCustomerKhataPayment,
   recordDailyShopExpense,
   rescheduleInstallmentPlan,
   reverseVoucher,
+  runComprehensiveErpAuditCheck,
   saveCheque,
   saveCustomer,
   saveInstallmentCommitment,
@@ -115,6 +129,11 @@ import {
   updateCloudSessionUser,
   updateCommitmentStatus,
 } from '../services/storage';
+import {
+  PROVIDED_DWR_BACKUP_DUMP,
+  parseOracleDumpContent,
+} from '../services/oracleDumpMigration';
+import { buildInstallmentSchedule } from '../components/installments/InstallmentPlanBuilder';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -3097,5 +3116,608 @@ describe('Al-Madina Electronics ERP — Core Accounting, Inventory & RBAC Suite'
     expect(offlineStale.activeConnections).toBe(0);
     expect(offlineStale.lastSeenAt).toBe(staleTs);
   });
+
+  it('38. Supports partial and complete 3-form submissions with full-month tracking, zero localStorage, and clean navigation labels', () => {
+    clearToProductionEmpty();
+
+    // 1. Partial Sale Invoice (missing customer name, phone, items, amount) still saves cleanly
+    const partialSale = submitMonthlyFormRecord({
+      formType: 'Sale Invoice',
+      refNumber: 'INV-PART-1',
+      date: '2026-12-05',
+      missingFields: ['Customer Name', 'Customer Phone', 'Product / Items', 'Amount'],
+    });
+    expect(partialSale.completionStatus).toBe('Partial');
+    expect(partialSale.monthKey).toBe('2026-12');
+    expect(partialSale.missingFields).toEqual(['Customer Name', 'Customer Phone', 'Product / Items', 'Amount']);
+    expect(partialSale.totalAmount).toBe(0);
+
+    // 2. Partial Wholesale form (only customer name + partial amount)
+    const partialWholesale = submitMonthlyFormRecord({
+      formType: 'Wholesale',
+      refNumber: 'WHL-PART-2',
+      date: '2026-12-10',
+      customerName: 'Bilal Traders',
+      totalAmount: 95000,
+      paidAmount: 20000,
+      missingFields: ['Customer Phone', 'Product / Items'],
+    });
+    expect(partialWholesale.completionStatus).toBe('Partial');
+    expect(partialWholesale.balanceAmount).toBe(75000);
+
+    // 3. Complete Installment form in same month & another form in previous month
+    const completeInstallment = submitMonthlyFormRecord({
+      formType: 'Installment',
+      refNumber: 'INST-DEC-3',
+      date: '2026-12-14',
+      customerName: 'Tariq Mahmood',
+      customerPhone: '0301-9988776',
+      productSummary: 'Haier Inverter AC (12m)',
+      itemCount: 1,
+      totalAmount: 165000,
+      paidAmount: 40000,
+      balanceAmount: 125000,
+      missingFields: [],
+    });
+    expect(completeInstallment.completionStatus).toBe('Complete');
+    expect(completeInstallment.missingFields).toEqual([]);
+
+    const prevMonthSale = submitMonthlyFormRecord({
+      formType: 'Sale Invoice',
+      refNumber: 'INV-NOV-1',
+      date: '2026-11-28',
+      customerName: 'Kashif',
+      customerPhone: '0321-1112223',
+      productSummary: 'Microwave Oven',
+      itemCount: 1,
+      totalAmount: 32000,
+      paidAmount: 32000,
+      missingFields: [],
+    });
+
+    // Month filter retains full-month forms accurately without touching localStorage
+    const decForms = getFormSubmissions('2026-12');
+    expect(decForms).toHaveLength(3);
+    expect(getFormSubmissions('2026-11')).toHaveLength(1);
+    expect(getFormSubmissions('all')).toHaveLength(4);
+    expect(memoryStorage.size).toBe(0);
+
+    // Deletion works cleanly
+    deleteFormSubmissionRecord(prevMonthSale.id);
+    expect(getFormSubmissions('all')).toHaveLength(3);
+
+    // Verify doubled labels are removed and POSBillingView restricts form modes to Sale Invoice, Wholesale, Installment
+    const sidebarSrc = readFileSync(resolve(process.cwd(), 'src/components/layout/Sidebar.tsx'), 'utf8');
+    expect(sidebarSrc).not.toContain('Installments & Recovery');
+    expect(sidebarSrc).not.toContain('Suppliers & Vendors');
+    expect(sidebarSrc).not.toContain('Ledgers & Trial Balance');
+
+    const posSrc = readFileSync(resolve(process.cwd(), 'src/components/pos/POSBillingView.tsx'), 'utf8');
+    expect(posSrc).toContain("export type ThreeFormMode = 'Sale Invoice' | 'Wholesale' | 'Installment'");
+    expect(posSrc).toContain('submitMonthlyFormRecord');
+
+    const dashSrc = readFileSync(resolve(process.cwd(), 'src/components/dashboard/DashboardView.tsx'), 'utf8');
+    expect(dashSrc).toContain('Monthly Submitted Forms');
+  });
+
+  it('39. Oracle Dump (.dmp) Migration parses DWR sequences, operators, AL_ACTIVITY & SQL rows cleanly', () => {
+    clearToProductionEmpty();
+    memoryStorage.clear();
+
+    // 1. Parse embedded wr_backup_final_02122026.dmp
+    const parsed = parseOracleDumpContent(PROVIDED_DWR_BACKUP_DUMP);
+    expect(parsed.metadata.exportVersion).toBe('V11.02.00');
+    expect(parsed.metadata.schema).toBe('DWR');
+    expect(parsed.metadata.exportedAt).toContain('Dec 2 19:44:42 2026');
+    expect(parsed.sequences.map(s => `${s.name}:${s.startWith}`)).toEqual(
+      expect.arrayContaining([
+        'SALE_OUT_SEQ:64075',
+        'WR_ITEM_IMAGES_SEQ:1',
+        'AL_ACTIVITY_SEQ:101',
+        'AL_CHANGES_SEQ:297301',
+      ])
+    );
+    expect(parsed.operators.map(o => o.userName)).toEqual(
+      expect.arrayContaining(['ADMIN-1', 'NAQASH', 'WR LEDGER'])
+    );
+    expect(parsed.activities.length).toBe(58);
+    expect(parsed.moduleCatalog.some(m => m.formPath === 'purchase_return.php' && m.targetRoute === 'purchases')).toBe(true);
+    expect(parsed.moduleCatalog.some(m => m.formPath === 'cash_sale.php' && m.targetRoute === 'pos')).toBe(true);
+    expect(parsed.moduleCatalog.some(m => m.formPath === 'installment_form.php' && m.targetRoute === 'installments')).toBe(true);
+
+    // 2. Test binary ArrayBuffer decoding + SQL INSERT ingestion for items, dealers, sales, purchase_return, installments & JV
+    const hybridDump = `${PROVIDED_DWR_BACKUP_DUMP}
+\x00\x05\x02INSERT INTO "ITEMS" ("ITEM_ID","ITEM_NAME","CATEGORY","BRAND","PURCHASE_PRICE","SALE_PRICE","QTY") VALUES (501,'Haier DC Inverter 1.5 Ton','Air Conditioners','Haier',125000,155000,6);
+INSERT INTO "ITEMS" ("ITEM_ID","ITEM_NAME","CATEGORY","BRAND","PURCHASE_PRICE","SALE_PRICE","QTY") VALUES (502,'Microwave Oven','Kitchen Appliances','Dawlance',24000,32000,4);
+INSERT INTO "DEALERS" ("ID","DEALER_NAME","PHONE","CITY","OPENING_BALANCE") VALUES (101,'Dawlance Official Depot','0300-5551234','Lahore',45000);
+INSERT INTO "CASH_SALE" ("INVOICE_NO","CUSTOMER_NAME","ITEM_NAME","SALE_DATE","GRAND_TOTAL","PAID_AMOUNT") VALUES ('DWR-64074','Bilal Traders','Haier DC Inverter 1.5 Ton','2026-12-02',155000,155000);
+INSERT INTO "CREDIT_SALE" ("INVOICE_NO","CUSTOMER_NAME","ITEM_NAME","SALE_DATE","GRAND_TOTAL","PAID_AMOUNT") VALUES ('DWR-64075','Hamza Electronics','Microwave Oven','2026-12-02',32000,10000);
+INSERT INTO "PURCHASE_RETURN" ("RETURN_NO","DEALER_NAME","ITEM_NAME","RETURN_DATE","GRAND_TOTAL") VALUES ('PR-901','Dawlance Official Depot','Microwave Oven','2026-12-02',28000);
+INSERT INTO "INSTALLMENT" ("ACCOUNT_NO","CUSTOMER_NAME","ITEM_NAME","CASH_PRICE","ADVANCE","MONTHS") VALUES ('INST-DWR-88','Usman Ali','Gree AC 1.5 Ton',180000,30000,12);
+INSERT INTO "INST_COMMETMENT" ("ID","ACCOUNT_NO","CUSTOMER_NAME","COMMITMENT_DATE","PROMISED_AMOUNT","OFFICER_NAME") VALUES (12,'INST-DWR-88','Usman Ali','2026-12-10',12500,'NAQASH');
+INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES ('JV-204','2026-12-02',15000,'DWR opening petty cash adjustment','WR LEDGER');`;
+
+    const bytes = new TextEncoder().encode(hybridDump);
+    const snapshot = ingestOracleDumpMigration(bytes.buffer, {
+      sourceName: 'wr_backup_final_02122026.dmp',
+      persistRemote: false,
+    });
+
+    expect(snapshot.counts.activities).toBe(58);
+    expect(snapshot.counts.items).toBe(2);
+    expect(snapshot.counts.dealers).toBe(1);
+    expect(snapshot.counts.sales).toBe(2);
+    expect(snapshot.counts.purchaseReturns).toBe(1);
+    expect(snapshot.counts.installments).toBe(1);
+    expect(snapshot.counts.commitments).toBe(1);
+    expect(snapshot.counts.vouchers).toBe(1);
+    expect(getOracleMigrationSnapshot()?.metadata.schema).toBe('DWR');
+
+    // Verify synced collections inside storage without localStorage usage
+    expect(getEmployees().some(e => e.name === 'NAQASH')).toBe(true);
+    expect(getEmployees().some(e => e.name === 'WR LEDGER')).toBe(true);
+    expect(getSuppliers().some(s => s.companyName === 'Dawlance Official Depot')).toBe(true);
+    expect(getSales().some(s => s.invoiceNumber === 'DWR-64074')).toBe(true);
+    expect(getSales().some(s => s.invoiceNumber === 'DWR-64075')).toBe(true);
+    expect(getPurchaseReturns().some(r => r.returnNumber === 'PR-901')).toBe(true);
+    expect(getInstallmentAccounts().some(a => a.accountNumber === 'INST-DWR-88')).toBe(true);
+    expect(getVouchers().some(v => v.voucherNumber === 'JV-204')).toBe(true);
+    expect(getFormSubmissions('2026-12').some(f => f.refNumber === 'DWR-64074')).toBe(true);
+    expect(getAuditLogs().length).toBeGreaterThanOrEqual(58);
+
+    // 3. Comprehensive Audit Check across Inventory, Purchases & Returns, Dealer Ledgers, Customer Ledgers, Accounting & Oracle DWR
+    const audit = runComprehensiveErpAuditCheck();
+    expect(audit.overallStatus).toBe('PASS');
+    expect(audit.scorePercent).toBe(100);
+    expect(audit.discrepancies).toHaveLength(0);
+    expect(audit.inventory.productsChecked).toBe(2);
+    expect(audit.inventory.matchedCount).toBe(2);
+    expect(audit.inventory.ledgerReconciled).toBe(true);
+    expect(audit.inventory.totalUnits).toBe(7); // 6-1 (Haier) + 4-1-1 (Microwave) = 7
+    expect(audit.purchases.purchaseReturnsChecked).toBe(1);
+    expect(audit.purchases.matchedCount).toBe(1);
+    expect(audit.purchases.totalReturnsValue).toBe(28000);
+    expect(audit.dealerLedgers.dealersChecked).toBe(1);
+    expect(audit.dealerLedgers.matchedCount).toBe(1);
+    expect(audit.dealerLedgers.totalPayables).toBe(17000); // 45,000 opening - 28,000 purchase return
+    expect(audit.customerLedgers.customersChecked).toBe(2);
+    expect(audit.customerLedgers.matchedCount).toBe(2);
+    expect(audit.customerLedgers.totalReceivables).toBe(22000); // 32,000 - 10,000 wholesale credit balance
+    expect(audit.accounting.trialBalanceMatched).toBe(true);
+    expect(audit.accounting.trialBalanceDebits).toBe(audit.accounting.trialBalanceCredits);
+    expect(audit.oracleMigration.loaded).toBe(true);
+    expect(audit.oracleMigration.sequencesVerified).toBe(4);
+    expect(audit.oracleMigration.operatorsVerified).toBe(3);
+    expect(audit.oracleMigration.activitiesInAuditLog).toBe(58);
+    expect(audit.oracleMigration.modulesReady).toBe(25);
+
+    // SALE_OUT_SEQ (64075) continues cleanly for new invoices
+    expect(getNextSaleSequenceRef('INV-')).toBe('INV-64075');
+    expect(getNextSaleSequenceRef('INV-')).toBe('INV-64076');
+    expect(typeof hydrateOracleMigrationFromStorage).toBe('function');
+    expect(memoryStorage.size).toBe(0);
+  });
+
+  it('40. Allows partial product creation with clean defaults and removes cost/stock/reorder/warranty/vehicle clutter from Product modal', () => {
+    clearToProductionEmpty();
+    memoryStorage.clear();
+
+    // Saving a minimal / partial product (empty name, brand, model, sku, zero prices/stock) succeeds cleanly
+    saveProduct({
+      id: 'PROD-PARTIAL-1',
+      name: '',
+      category: 'Air Conditioners',
+      brand: '',
+      modelNumber: '',
+      sku: '',
+      barcode: '123456789012',
+      unit: 'Unit',
+      purchasePrice: 0,
+      retailPrice: 0,
+      minSalePrice: 0,
+      openingStock: 0,
+      stockQuantity: 0,
+      minStockLevel: 0,
+      warrantyMonths: 0,
+      hasSerialTracking: false,
+      serials: [],
+    });
+
+    const saved = getProductById('PROD-PARTIAL-1');
+    expect(saved).toBeDefined();
+    expect(saved?.name).toBe('Air Conditioners');
+    expect(saved?.brand).toBe('General');
+    expect(saved?.modelNumber).toBe('STD');
+    expect(saved?.sku).toMatch(/^SKU-/);
+    expect(saved?.stockQuantity).toBe(0);
+
+    // Ensure InventoryView Product Add/Edit modal has removed clutter fields & allows partial submission
+    const invSrc = readFileSync(resolve(process.cwd(), 'src/components/inventory/InventoryView.tsx'), 'utf8');
+    expect(invSrc).not.toContain('Purchase Cost (₨) *');
+    expect(invSrc).not.toContain('Wholesale Price (₨)');
+    expect(invSrc).not.toContain('Retail Price (₨) *');
+    expect(invSrc).not.toContain('Opening Stock<');
+    expect(invSrc).not.toContain('Current Stock<');
+    expect(invSrc).not.toContain('Reorder Level<');
+    expect(invSrc).not.toContain('Warranty (Mo)<');
+    expect(invSrc).not.toContain('Engine Number (Optional)');
+    expect(invSrc).not.toContain('Chassis Number (Optional)');
+    expect(invSrc).not.toContain('Registration # / Gaari No');
+    expect(invSrc).toContain('onSubmit={handleSaveProduct} noValidate');
+    expect(memoryStorage.size).toBe(0);
+  });
+
+  it('41. Executes end-to-end 5-step client workflow (Catalog -> Unlimited Purchase w/ Engine/Chassis -> Wholesale Vendor Khata -> Cash Invoice -> Multi-Item Installment Stock Deduction & Recovery) with 100% Audit Pass', () => {
+    clearToProductionEmpty();
+    memoryStorage.clear();
+
+    // Step 1: Create catalog products ONLY (0 initial stock, 0 initial rates)
+    saveProduct({
+      id: 'PROD-BIKE-70',
+      name: 'Honda CD-70 2026',
+      category: 'Motorcycles',
+      brand: 'Atlas Honda',
+      modelNumber: 'CD70-2026',
+      sku: 'SKU-CD70',
+      barcode: '8964000000070',
+      unit: 'Unit',
+      purchasePrice: 0,
+      retailPrice: 0,
+      minSalePrice: 0,
+      openingStock: 0,
+      stockQuantity: 0,
+      minStockLevel: 2,
+      warrantyMonths: 12,
+      hasSerialTracking: true,
+      serials: [],
+    });
+    saveProduct({
+      id: 'PROD-FAN-1',
+      name: 'PakFan Deluxe 56"',
+      category: 'Fans & Cooling',
+      brand: 'PakFan',
+      modelNumber: 'DLX-56',
+      sku: 'SKU-FAN56',
+      barcode: '8964000000056',
+      unit: 'Piece',
+      purchasePrice: 0,
+      retailPrice: 0,
+      minSalePrice: 0,
+      openingStock: 0,
+      stockQuantity: 0,
+      minStockLevel: 20,
+      warrantyMonths: 12,
+      hasSerialTracking: false,
+      serials: [],
+    });
+    saveProduct({
+      id: 'PROD-FRIDGE-1',
+      name: 'Dawlance 9191 Chrome',
+      category: 'Refrigerators',
+      brand: 'Dawlance',
+      modelNumber: '9191-CHR',
+      sku: 'SKU-FR9191',
+      barcode: '8964000009191',
+      unit: 'Unit',
+      purchasePrice: 0,
+      retailPrice: 0,
+      minSalePrice: 0,
+      openingStock: 0,
+      stockQuantity: 0,
+      minStockLevel: 2,
+      warrantyMonths: 24,
+      hasSerialTracking: false,
+      serials: [],
+    });
+
+    // Step 2: Purchase Invoice on Credit (Udhaar) — 50 Bikes w/ Engine & Chassis + 1,000 Fans + 10 Fridges
+    const vendor = {
+      id: 'SUP-CLIENT-1',
+      companyName: 'Lahore Bike & Fan Depot',
+      contactPerson: 'Haji Akram',
+      phone: '0300-4445566',
+      address: 'Hall Road',
+      city: 'Lahore',
+      openingBalance: 0,
+      currentBalance: 0,
+      paymentTerms: 'Credit 30 Days',
+      createdAt: '2026-12-15',
+    };
+    saveSupplier(vendor);
+
+    const bikeDetails = Array.from({ length: 50 }, (_, idx) => ({
+      serialNumber: `CD70-SN-${1001 + idx}`,
+      engineNumber: `ENG-2026-${5001 + idx}`,
+      chassisNumber: `CHS-2026-${8001 + idx}`,
+      registrationNumber: idx === 0 ? 'LEA-26-7001' : '',
+    }));
+
+    const purchaseInv = createPurchaseInvoice({
+      invoiceNumber: 'PUR-5001',
+      supplierId: vendor.id,
+      supplierName: vendor.companyName,
+      supplierPhone: vendor.phone,
+      date: '2026-12-15',
+      items: [
+        {
+          productId: 'PROD-BIKE-70',
+          productName: 'Honda CD-70 2026',
+          brand: 'Atlas Honda',
+          modelNumber: 'CD70-2026',
+          quantity: 50,
+          purchasePrice: 145000,
+          total: 50 * 145000,
+          serialNumbers: bikeDetails.map(d => d.serialNumber),
+          unitDetails: bikeDetails,
+        },
+        {
+          productId: 'PROD-FAN-1',
+          productName: 'PakFan Deluxe 56"',
+          brand: 'PakFan',
+          modelNumber: 'DLX-56',
+          quantity: 1000,
+          purchasePrice: 5500,
+          total: 1000 * 5500,
+        },
+        {
+          productId: 'PROD-FRIDGE-1',
+          productName: 'Dawlance 9191 Chrome',
+          brand: 'Dawlance',
+          modelNumber: '9191-CHR',
+          quantity: 10,
+          purchasePrice: 75000,
+          total: 10 * 75000,
+        },
+      ],
+      subTotal: 50 * 145000 + 1000 * 5500 + 10 * 75000,
+      discount: 0,
+      tax: 0,
+      freightCharges: 0,
+      grandTotal: 13500000,
+      paidAmount: 0,
+      remainingBalance: 13500000,
+      paymentMethod: 'Credit',
+      status: 'Received',
+      notes: 'Bulk stock purchase on credit',
+    });
+    expect(purchaseInv.grandTotal).toBe(13500000);
+    expect(getProductById('PROD-BIKE-70')?.stockQuantity).toBe(50);
+    expect(getProductById('PROD-BIKE-70')?.serials).toHaveLength(50);
+    expect(getProductById('PROD-BIKE-70')?.serials?.[0].engineNumber).toBe('ENG-2026-5001');
+    expect(getProductById('PROD-BIKE-70')?.serials?.[0].chassisNumber).toBe('CHS-2026-8001');
+    expect(getProductById('PROD-FAN-1')?.stockQuantity).toBe(1000);
+    expect(getProductById('PROD-FRIDGE-1')?.stockQuantity).toBe(10);
+    expect(getSupplierById(vendor.id)?.currentBalance).toBe(13500000);
+
+    // Step 3: Wholesale Sale Invoices across visits linked to Vendor Khata + Wasooli
+    const wholesaleKhataCust = ensureWholesaleCustomerFromSupplier(vendor);
+    expect(wholesaleKhataCust.customerType).toBe('Wholesale');
+
+    createSalesInvoice({
+      invoiceNumber: 'INV-W-101',
+      customerId: wholesaleKhataCust.id,
+      customerName: wholesaleKhataCust.name,
+      customerPhone: wholesaleKhataCust.phone,
+      saleType: 'Wholesale',
+      date: '2026-12-15',
+      items: [
+        {
+          productId: 'PROD-FAN-1',
+          productName: 'PakFan Deluxe 56"',
+          brand: 'PakFan',
+          modelNumber: 'DLX-56',
+          quantity: 400,
+          unitPrice: 6200,
+          costPrice: 5500,
+          discount: 0,
+          total: 400 * 6200,
+        },
+      ],
+      subTotal: 2480000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 2480000,
+      paidAmount: 0,
+      changeAmount: 0,
+      remainingBalance: 2480000,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    createSalesInvoice({
+      invoiceNumber: 'INV-W-102',
+      customerId: wholesaleKhataCust.id,
+      customerName: wholesaleKhataCust.name,
+      customerPhone: wholesaleKhataCust.phone,
+      saleType: 'Wholesale',
+      date: '2026-12-16',
+      items: [
+        {
+          productId: 'PROD-FAN-1',
+          productName: 'PakFan Deluxe 56"',
+          brand: 'PakFan',
+          modelNumber: 'DLX-56',
+          quantity: 100,
+          unitPrice: 6300,
+          costPrice: 5500,
+          discount: 0,
+          total: 100 * 6300,
+        },
+      ],
+      subTotal: 630000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 630000,
+      paidAmount: 130000,
+      changeAmount: 0,
+      remainingBalance: 500000,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    const wasooliRes = recordCustomerKhataPayment({
+      customerId: wholesaleKhataCust.id,
+      amount: 980000,
+      paymentMethod: 'Cash',
+      notes: 'Wholesale khata recovery',
+    });
+    expect(wasooliRes.updatedCustomer.currentBalance).toBe(2000000); // 2,480,000 + 500,000 - 980,000
+    expect(getProductById('PROD-FAN-1')?.stockQuantity).toBe(500);
+
+    // Step 4: Walk-in Cash Invoice with editable rate on zero-catalog-rate item
+    createSalesInvoice({
+      invoiceNumber: 'INV-C-103',
+      customerId: 'CUST-WALKIN',
+      customerName: 'Walk-in Cash Buyer',
+      customerPhone: '0321-7778889',
+      saleType: 'Cash',
+      date: '2026-12-16',
+      items: [
+        {
+          productId: 'PROD-FAN-1',
+          productName: 'PakFan Deluxe 56"',
+          brand: 'PakFan',
+          modelNumber: 'DLX-56',
+          quantity: 50,
+          unitPrice: 6500,
+          costPrice: 5500,
+          discount: 0,
+          total: 50 * 6500,
+        },
+      ],
+      subTotal: 325000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 325000,
+      paidAmount: 325000,
+      changeAmount: 0,
+      remainingBalance: 0,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+    expect(getProductById('PROD-FAN-1')?.stockQuantity).toBe(450);
+
+    // Step 5: Unified Multi-Item Installment (1 Bike w/ Engine/Chassis + 5 Fridges + 10 Fans) + Auto Stock Deduction + Schedule + Recovery
+    const instCust = {
+      id: 'CUST-INST-MULTI',
+      name: 'Salman Raza',
+      phone: '0345-8881122',
+      cnic: '35202-1112223-1',
+      address: 'Model Town, Lahore',
+      city: 'Lahore',
+      openingBalance: 0,
+      currentBalance: 0,
+      creditLimit: 1000000,
+      customerType: 'Installment' as const,
+      createdAt: '2026-12-16',
+    };
+    saveCustomer(instCust);
+
+    const cashTotal = 158000 + 5 * 82000 + 10 * 6500; // 158k + 410k + 65k = 633,000
+    const advance = 100000;
+    const totalPayment = 700000; // Custom Total Payment
+    const totalFinancedPayable = totalPayment - advance; // 600,000
+    const financedPrincipal = cashTotal - advance; // 533,000
+    const markupAmt = totalFinancedPayable - financedPrincipal; // 67,000
+    const built = buildInstallmentSchedule(totalFinancedPayable, financedPrincipal, markupAmt, 12, '2026-12-16');
+
+    expect(built.monthlyInstallment).toBe(50000);
+    expect(built.schedule).toHaveLength(12);
+    expect(built.schedule.reduce((s, r) => s + r.totalDue, 0)).toBe(600000);
+
+    const instAccount = createInstallmentAccount(
+      {
+        accountNumber: 'INST-MULTI-01',
+        customerId: instCust.id,
+        customerName: instCust.name,
+        customerPhone: instCust.phone,
+        customerCnic: instCust.cnic,
+        customerAddress: instCust.address,
+        productId: 'PROD-BIKE-70',
+        productName: 'Honda CD-70 2026 x1, Dawlance 9191 Chrome x5, PakFan Deluxe 56" x10',
+        productModel: 'CD70-2026',
+        productSerial: 'CD70-SN-1001',
+        engineNumber: 'ENG-2026-5001',
+        chassisNumber: 'CHS-2026-8001',
+        items: [
+          {
+            productId: 'PROD-BIKE-70',
+            productName: 'Honda CD-70 2026',
+            modelNumber: 'CD70-2026',
+            quantity: 1,
+            unitPrice: 158000,
+            costPrice: 145000,
+            total: 158000,
+            selectedSerial: 'CD70-SN-1001',
+            engineNumber: 'ENG-2026-5001',
+            chassisNumber: 'CHS-2026-8001',
+          },
+          {
+            productId: 'PROD-FRIDGE-1',
+            productName: 'Dawlance 9191 Chrome',
+            modelNumber: '9191-CHR',
+            quantity: 5,
+            unitPrice: 82000,
+            costPrice: 75000,
+            total: 410000,
+          },
+          {
+            productId: 'PROD-FAN-1',
+            productName: 'PakFan Deluxe 56"',
+            modelNumber: 'DLX-56',
+            quantity: 10,
+            unitPrice: 6500,
+            costPrice: 5500,
+            total: 65000,
+          },
+        ],
+        stockDeducted: true,
+        salesInvoiceNo: 'INV-INST-101',
+        cashPrice: cashTotal,
+        installmentPrice: totalPayment,
+        downPayment: advance,
+        financedAmount: financedPrincipal,
+        markupPercentage: Number(((markupAmt / financedPrincipal) * 100).toFixed(1)),
+        markupAmount: markupAmt,
+        totalFinancedPayable,
+        totalPayableWithDown: totalPayment,
+        durationMonths: 12,
+        monthlyInstallment: built.monthlyInstallment,
+        startDate: '2026-12-16',
+        firstDueDate: built.firstDueDate,
+        recoveryOfficerId: 'EMP-04',
+        recoveryOfficerName: 'Shahid Mehmood',
+        schedule: built.schedule,
+      },
+      { deductStock: true }
+    );
+
+    // Stock deducted for all 3 products & bike serial marked Sold
+    expect(getProductById('PROD-BIKE-70')?.stockQuantity).toBe(49);
+    expect(getProductById('PROD-BIKE-70')?.serials?.[0].status).toBe('Sold');
+    expect(getProductById('PROD-FRIDGE-1')?.stockQuantity).toBe(5);
+    expect(getProductById('PROD-FAN-1')?.stockQuantity).toBe(440);
+    expect(getItemStockLedger('PROD-FRIDGE-1').some(r => r.type === 'Installment Out' && r.qtyOut === 5)).toBe(true);
+
+    // Monthly installment payment deducts cleanly from remaining balance
+    const recovery = receiveInstallmentPayment(instAccount.id, 50000, 'Cash', '1st Qist collected');
+    expect(recovery.updatedAccount.remainingBalance).toBe(550000);
+    expect(recovery.updatedAccount.schedule[0].status).toBe('Paid');
+
+    // Full ERP Audit Check across Inventory, Purchases, Dealer & Customer Ledgers, and Accounting must have 0 operational discrepancies
+    const audit = runComprehensiveErpAuditCheck();
+    const coreDiscrepancies = audit.discrepancies.filter(d => d.area !== 'Oracle Migration');
+    expect(coreDiscrepancies).toEqual([]);
+    expect(audit.inventory.matchedCount).toBe(3);
+    expect(audit.purchases.matchedCount).toBe(1);
+    expect(audit.dealerLedgers.matchedCount).toBe(1);
+    expect(audit.customerLedgers.matchedCount).toBe(2);
+    expect(audit.accounting.trialBalanceMatched).toBe(true);
+    expect(audit.accounting.trialBalanceDebits).toBe(audit.accounting.trialBalanceCredits);
+    expect(memoryStorage.size).toBe(0);
+  });
 });
+
+
+
 

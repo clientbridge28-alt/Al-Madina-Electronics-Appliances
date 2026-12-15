@@ -5,7 +5,7 @@ import {
   ShowroomSettings, User, UserRole, SerialUnit, StaffTask, TaskStatus,
   SalesReturn, PurchaseReturn, Warehouse, StockTransfer, StockAdjustmentRecord,
   InstallmentCommitment, CashBankBookRow, GeneralLedgerRow, BalanceSheetReport,
-  CashFlowReport, BalanceSheetSectionRow, MasterDirectoryType,
+  CashFlowReport, BalanceSheetSectionRow, MasterDirectoryType, FormSubmissionRecord, FormSubmissionType,
 } from '../types/erp';
 import {
   ORG_ID,
@@ -49,6 +49,24 @@ import {
   type BatchWriteOp,
   type CloudCollectionName,
 } from './firestoreSync';
+import {
+  deleteFormSubmissionOnServer,
+  fetchFormSubmissionsFromServer,
+  idbDeleteFormSubmission,
+  idbGetAllFormSubmissions,
+  idbSaveFormSubmission,
+  postFormSubmissionToServer,
+} from './formPersistence';
+import {
+  PROVIDED_DWR_BACKUP_DUMP,
+  fetchOracleMigrationFromServer,
+  idbLoadOracleMigrationSnapshot,
+  idbSaveOracleMigrationSnapshot,
+  parseOracleDumpContent,
+  postOracleMigrationToServer,
+  type OracleMigrationSnapshot,
+  type ParsedOracleDump,
+} from './oracleDumpMigration';
 
 const LEGACY_DEMO_DB_KEY = 'electro_erp_demo_db_v2';
 const LEGACY_DEMO_MODE_KEY = 'electro_erp_demo_mode_v1';
@@ -98,6 +116,7 @@ export interface ErpDatabase {
   sessions: UserSession[];
   securityEvents: SecurityEvent[];
   adminLoginAudits: AdminLoginAudit[];
+  formSubmissions: FormSubmissionRecord[];
 }
 
 export interface StockLedgerRow {
@@ -108,6 +127,7 @@ export interface StockLedgerRow {
     | 'Opening Balance'
     | 'Purchase In'
     | 'Sale Out'
+    | 'Installment Out'
     | 'Sales Return In'
     | 'Purchase Return Out'
     | 'Adjustment'
@@ -133,6 +153,8 @@ let cloudInitializedFlags = {
   seededCheckDone: false,
 };
 let lastCloudSyncError: string | null = null;
+let oracleMigrationSnapshot: OracleMigrationSnapshot | null = null;
+let legacySaleOutNextSeq = 0;
 const listeners = new Set<() => void>();
 
 export function getLastCloudSyncError(): string | null {
@@ -198,6 +220,7 @@ function buildEmptyProductionDatabase(): ErpDatabase {
     sessions: [],
     securityEvents: [],
     adminLoginAudits: [],
+    formSubmissions: [],
   };
 }
 
@@ -211,6 +234,8 @@ export function isCloudConnected(): boolean {
 
 export function clearToProductionEmpty(): void {
   dbCache = buildEmptyProductionDatabase();
+  oracleMigrationSnapshot = null;
+  legacySaleOutNextSeq = 0;
   notifySubscribers();
 }
 
@@ -438,7 +463,7 @@ export function logAuditAction(module: string, action: string, details: string, 
     recordId,
   };
   db.auditLogs.unshift(newLog);
-  if (db.auditLogs.length > 500) {
+  if (db.auditLogs.length > 1000) {
     db.auditLogs.pop();
   }
   saveDatabase(db);
@@ -463,6 +488,9 @@ export function saveCustomer(customer: Customer): void {
   const payload = {
     ...customer,
     id: sanitizeDocId(customer.id),
+    name: String(customer.name || '').trim().slice(0, 160) || 'Customer',
+    phone: String(customer.phone || '').trim().slice(0, 40) || 'N/A',
+    cnic: String(customer.cnic || '').trim().slice(0, 32),
     orgId: ORG_ID,
     createdByUid: (customer as any).createdByUid || uid,
     updatedAt: new Date().toISOString(),
@@ -510,6 +538,9 @@ export function saveSupplier(supplier: Supplier): void {
   const payload = {
     ...supplier,
     id: sanitizeDocId(supplier.id),
+    companyName: String(supplier.companyName || '').trim().slice(0, 180) || 'Vendor',
+    contactPerson: String(supplier.contactPerson || supplier.companyName || '').trim().slice(0, 120),
+    phone: String(supplier.phone || '').trim().slice(0, 40) || 'N/A',
     orgId: ORG_ID,
     createdByUid: (supplier as any).createdByUid || uid,
     updatedAt: new Date().toISOString(),
@@ -524,6 +555,38 @@ export function saveSupplier(supplier: Supplier): void {
   }
   saveDatabase(db);
   persistBatchIfLive([{ collection: 'suppliers', id: payload.id, data: payload }]);
+}
+
+export function ensureWholesaleCustomerFromSupplier(supplier: Supplier): Customer {
+  const db = getDatabase();
+  const vendCustId = sanitizeDocId(`CUST-VEND-${supplier.id}`);
+  const suppPhoneDigits = String(supplier.phone || '').replace(/[^\d]/g, '');
+  const existing = db.customers.find(
+    c =>
+      c.id === vendCustId ||
+      c.name.trim().toLowerCase() === supplier.companyName.trim().toLowerCase() ||
+      (suppPhoneDigits.length >= 7 &&
+        String(c.phone || '').replace(/[^\d]/g, '') === suppPhoneDigits)
+  );
+  if (existing) return existing;
+
+  const created: Customer = {
+    id: vendCustId,
+    name: supplier.companyName.slice(0, 160),
+    phone: String(supplier.phone || '').trim() || 'N/A',
+    whatsapp: supplier.whatsapp || supplier.phone || undefined,
+    cnic: '',
+    address: supplier.address || 'Wholesale Vendor',
+    city: supplier.city || 'Lahore',
+    openingBalance: 0,
+    currentBalance: 0,
+    creditLimit: 5000000,
+    customerType: 'Wholesale',
+    createdAt: new Date().toISOString().split('T')[0],
+    notes: `Auto-linked Wholesale Khata for Vendor (${supplier.id})`,
+  };
+  saveCustomer(created);
+  return created;
 }
 
 export function deleteSupplier(supplierId: string): void {
@@ -771,7 +834,8 @@ export function getProductById(id: string): Product | undefined {
 
 export function saveProduct(product: Product): void {
   const db = getDatabase();
-  const safeId = sanitizeDocId(product.id);
+  const shortSuffix = Date.now().toString().slice(-5);
+  const safeId = sanitizeDocId(product.id || `PROD-${shortSuffix}`);
   const idx = db.products.findIndex(p => p.id === safeId);
   const normalizedSku = String(product.sku || '').trim().toLowerCase();
   if (
@@ -782,10 +846,25 @@ export function saveProduct(product: Product): void {
     throw new Error(`Duplicate SKU "${product.sku}" already exists in inventory.`);
   }
 
+  const brand = String(product.brand || '').trim() || 'General';
+  const category = String(product.category || '').trim() || 'Home Appliances';
+  const modelNumber = String(product.modelNumber || '').trim() || 'STD';
+  const sku = String(product.sku || '').trim() || `SKU-${shortSuffix}`;
+  const name =
+    String(product.name || '').trim() ||
+    [brand !== 'General' ? brand : '', modelNumber !== 'STD' ? modelNumber : ''].filter(Boolean).join(' ') ||
+    category ||
+    `Product ${shortSuffix}`;
+
   const payload: Product & { orgId?: string; updatedAt?: string } = {
     ...product,
     id: safeId,
     orgId: ORG_ID,
+    name,
+    category,
+    brand,
+    modelNumber,
+    sku,
     purchasePrice: Math.max(0, Number(product.purchasePrice) || 0),
     retailPrice: Math.max(0, Number(product.retailPrice) || 0),
     stockQuantity: Math.max(0, Math.round(Number(product.stockQuantity) || 0)),
@@ -1007,6 +1086,45 @@ export function getItemStockLedger(productId: string): StockLedgerRow[] {
           sortOrder: 2,
         });
       });
+    });
+
+  (db.installments || [])
+    .filter(inst => inst.stockDeducted === true)
+    .forEach(inst => {
+      const instItems =
+        inst.items && inst.items.length > 0
+          ? inst.items
+          : [
+              {
+                productId: inst.productId,
+                productName: inst.productName,
+                quantity: 1,
+                unitPrice: inst.cashPrice,
+                total: inst.cashPrice,
+                selectedSerial: inst.productSerial,
+                engineNumber: inst.engineNumber,
+                chassisNumber: inst.chassisNumber,
+              },
+            ];
+      instItems
+        .filter(i => i.productId === productId)
+        .forEach((item, idx) => {
+          rows.push({
+            id: `STK-INST-${inst.id}-${idx}`,
+            date: inst.startDate,
+            refNo: inst.accountNumber,
+            type: 'Installment Out',
+            party: inst.customerName,
+            qtyIn: 0,
+            qtyOut: Math.max(1, Math.round(Number(item.quantity) || 1)),
+            unitRate: item.unitPrice || inst.cashPrice,
+            serial:
+              item.selectedSerial ||
+              [item.engineNumber, item.chassisNumber].filter(Boolean).join(' / ') ||
+              undefined,
+            sortOrder: 2,
+          });
+        });
     });
 
   (db.salesReturns || []).forEach(ret => {
@@ -1445,7 +1563,10 @@ export function getUnpaidOverdueMonthsCount(
   ).length;
 }
 
-export function createInstallmentAccount(account: Omit<InstallmentAccount, 'id' | 'totalReceived' | 'status' | 'remainingBalance'>): InstallmentAccount {
+export function createInstallmentAccount(
+  account: Omit<InstallmentAccount, 'id' | 'totalReceived' | 'status' | 'remainingBalance'>,
+  options?: { deductStock?: boolean; allowNegativeStock?: boolean }
+): InstallmentAccount {
   const db = getDatabase();
   const user = getActiveUser();
   const uid = getActorUid();
@@ -1460,6 +1581,49 @@ export function createInstallmentAccount(account: Omit<InstallmentAccount, 'id' 
     throw new Error(`Installment Account # "${resolvedAccountNumber}" already exists. Please use a unique Account Number.`);
   }
 
+  const shouldDeductStock = Boolean(
+    options?.deductStock ?? (account.stockDeducted || (account.items && account.items.length > 0))
+  );
+  const rawItems =
+    account.items && account.items.length > 0
+      ? account.items
+      : shouldDeductStock && account.productId && account.productId !== 'PROD-MANUAL'
+      ? [
+          {
+            productId: account.productId,
+            productName: account.productName,
+            modelNumber: account.productModel,
+            quantity: 1,
+            unitPrice: account.cashPrice,
+            total: account.cashPrice,
+            selectedSerial: account.productSerial,
+            engineNumber: account.engineNumber,
+            chassisNumber: account.chassisNumber,
+            registrationNumber: account.registrationNumber,
+          },
+        ]
+      : undefined;
+
+  let stockDeductedActual = false;
+  const resolvedItems = rawItems?.map(item => {
+    const prod = db.products.find(p => p.id === item.productId);
+    const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
+    if (shouldDeductStock && prod) {
+      if (prod.stockQuantity < qty && !(options?.allowNegativeStock && user.role === 'Owner')) {
+        throw new Error(`Insufficient stock for ${prod.name}: available ${prod.stockQuantity}, requested ${qty}.`);
+      }
+      stockDeductedActual = true;
+    }
+    return {
+      ...item,
+      quantity: qty,
+      unitPrice: Math.max(0, Number(item.unitPrice) || 0),
+      costPrice: item.costPrice ?? prod?.purchasePrice ?? 0,
+      total: roundMoney(qty * Math.max(0, Number(item.unitPrice) || 0)),
+    };
+  });
+
+  const nowIso = new Date().toISOString();
   const newAccount: InstallmentAccount & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
     ...account,
     id: safeId,
@@ -1480,10 +1644,12 @@ export function createInstallmentAccount(account: Omit<InstallmentAccount, 'id' 
     guarantor2Cnic: account.guarantor2Cnic?.trim() || '',
     guarantor2Relation: account.guarantor2Relation?.trim() || '',
     guarantor2Address: account.guarantor2Address?.trim() || '',
+    ...(resolvedItems && resolvedItems.length > 0 ? { items: resolvedItems } : {}),
+    ...(stockDeductedActual ? { stockDeducted: true } : {}),
     totalReceived: account.downPayment,
     remainingBalance: account.totalFinancedPayable,
-    status: 'Active',
-    updatedAt: new Date().toISOString(),
+    status: account.totalFinancedPayable <= 0 ? 'Completed' : 'Active',
+    updatedAt: nowIso,
   };
 
   if (!newAccount.customerFatherName) delete newAccount.customerFatherName;
@@ -1494,6 +1660,37 @@ export function createInstallmentAccount(account: Omit<InstallmentAccount, 'id' 
   if (!newAccount.registrationNumber) delete newAccount.registrationNumber;
 
   const batchOps: BatchWriteOp[] = [{ collection: 'installments', id: newAccount.id, data: newAccount }];
+
+  if (stockDeductedActual && resolvedItems) {
+    const touchedProducts = new Set<string>();
+    for (const item of resolvedItems) {
+      const prod = db.products.find(p => p.id === item.productId);
+      if (!prod) continue;
+      prod.stockQuantity = Math.round(prod.stockQuantity - item.quantity);
+      (prod as any).updatedAt = nowIso;
+      if (prod.serials && (item.selectedSerial || item.engineNumber || item.chassisNumber)) {
+        const serialUnit = prod.serials.find(
+          s =>
+            s.status === 'In Stock' &&
+            ((item.selectedSerial && s.serialNumber === item.selectedSerial) ||
+              (item.engineNumber && s.engineNumber === item.engineNumber) ||
+              (item.chassisNumber && s.chassisNumber === item.chassisNumber))
+        );
+        if (serialUnit) {
+          serialUnit.status = 'Sold';
+          serialUnit.saleInvoiceNo = newAccount.accountNumber;
+          serialUnit.saleDate = newAccount.startDate;
+          serialUnit.customerId = newAccount.customerId;
+          serialUnit.customerName = newAccount.customerName;
+        }
+      }
+      touchedProducts.add(prod.id);
+    }
+    touchedProducts.forEach(pid => {
+      const prod = db.products.find(p => p.id === pid);
+      if (prod) batchOps.push({ collection: 'products', id: prod.id, data: { ...prod, orgId: ORG_ID } });
+    });
+  }
 
   const cust = db.customers.find(c => c.id === newAccount.customerId);
   if (cust) {
@@ -2422,6 +2619,45 @@ export function getCustomerLedgerEntries(customerId: string): LedgerEntry[] {
     .filter(i => i.customerId === customerId)
     .forEach(inst => {
       coveredSourceRefs.add(inst.id);
+      if (inst.totalFinancedPayable > 0) {
+        rawRows.push({
+          id: `inst-open-${inst.id}`,
+          date: inst.startDate,
+          voucherNo: inst.accountNumber,
+          voucherType: 'Installment Plan',
+          description: `Installment: ${inst.productName} (${inst.durationMonths}m, Adv: PKR ${(inst.downPayment || 0).toLocaleString()})`,
+          debit: roundMoney(inst.totalFinancedPayable),
+          credit: 0,
+          partyId: customerId,
+          partyType: 'Customer',
+          sortOrder: 1,
+        });
+      }
+      const recoveredAgainstFinanced = roundMoney(
+        Math.max(0, inst.totalFinancedPayable - inst.remainingBalance)
+      );
+      if (recoveredAgainstFinanced > 0) {
+        const lastPaid = (inst.schedule || [])
+          .filter(s => s.paidDate)
+          .map(s => s.paidDate!)
+          .sort()
+          .pop();
+        rawRows.push({
+          id: `inst-rec-${inst.id}`,
+          date: lastPaid || inst.startDate,
+          voucherNo: inst.accountNumber,
+          voucherType: 'Installment Recovery',
+          description:
+            inst.status === 'Closed Early'
+              ? `Installment recoveries & early settlement (#${inst.accountNumber})`
+              : `Installment payments received (#${inst.accountNumber})`,
+          debit: 0,
+          credit: recoveredAgainstFinanced,
+          partyId: customerId,
+          partyType: 'Customer',
+          sortOrder: 2,
+        });
+      }
     });
 
   db.vouchers
@@ -3459,6 +3695,7 @@ export function getDatabaseSnapshot(): Record<string, any> {
     targets: db.targets,
     tasks: db.tasks,
     auditLogs: db.auditLogs,
+    formSubmissions: db.formSubmissions || [],
   };
 }
 
@@ -3512,7 +3749,7 @@ export function importDatabaseJSON(jsonStr: string, options: { overwriteNewer?: 
       'customers', 'suppliers', 'employees', 'attendance', 'visitors',
       'products', 'warehouses', 'stockTransfers', 'stockAdjustments',
       'purchases', 'purchaseReturns', 'sales', 'salesReturns',
-      'installments', 'installmentCommitments', 'accounts', 'vouchers', 'cheques', 'targets', 'tasks', 'auditLogs',
+      'installments', 'installmentCommitments', 'accounts', 'vouchers', 'cheques', 'targets', 'tasks', 'auditLogs', 'formSubmissions',
     ];
 
     for (const key of arrayKeys) {
@@ -3628,3 +3865,1336 @@ export function deleteTask(taskId: string): void {
   }
   logAuditAction('Tasks', 'Task Deleted', `Removed task ${taskId}`, taskId);
 }
+
+// ---------------- FULL-MONTH FORM SUBMISSIONS (SALE INVOICE, WHOLESALE, INSTALLMENT) ----------------
+
+function resolveMonthKey(dateStr?: string): string {
+  const clean = String(dateStr || '').trim();
+  if (/^\d{4}-\d{2}/.test(clean)) {
+    return clean.slice(0, 7);
+  }
+  return new Date().toISOString().slice(0, 7);
+}
+
+export function getFormSubmissions(monthKey?: string): FormSubmissionRecord[] {
+  const db = getDatabase();
+  const list = [...(db.formSubmissions || [])];
+  const filtered =
+    !monthKey || monthKey === 'all'
+      ? list
+      : list.filter(item => (item.monthKey || resolveMonthKey(item.date)) === monthKey);
+  return filtered.sort((a, b) => (b.submittedAt || b.date).localeCompare(a.submittedAt || a.date));
+}
+
+export interface SubmitMonthlyFormInput {
+  id?: string;
+  formType: FormSubmissionType;
+  refNumber?: string;
+  date?: string;
+  customerName?: string;
+  customerPhone?: string;
+  productSummary?: string;
+  itemCount?: number;
+  totalAmount?: number;
+  paidAmount?: number;
+  balanceAmount?: number;
+  paymentMethod?: string;
+  notes?: string;
+  linkedRecordId?: string;
+  missingFields?: string[];
+  rawPayload?: Record<string, any>;
+}
+
+export function submitMonthlyFormRecord(input: SubmitMonthlyFormInput): FormSubmissionRecord {
+  const db = getDatabase();
+  if (!db.formSubmissions) db.formSubmissions = [];
+  const user = getActiveUser();
+  const uid = getActorUid();
+  const nowIso = new Date().toISOString();
+  const dateStr = (input.date || nowIso.split('T')[0]).slice(0, 10);
+  const monthKey = resolveMonthKey(dateStr);
+
+  const prefix =
+    input.formType === 'Wholesale'
+      ? 'WHL'
+      : input.formType === 'Installment'
+      ? 'INST'
+      : 'SAL';
+  const refNumber = (input.refNumber || `${prefix}-${Date.now().toString().slice(-6)}`).trim();
+  const id = sanitizeDocId(input.id || `FRM-${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+
+  const missingFields = Array.isArray(input.missingFields)
+    ? input.missingFields.map(f => String(f).trim()).filter(Boolean)
+    : [];
+  const completionStatus = missingFields.length > 0 ? 'Partial' : 'Complete';
+
+  const totalAmount = roundMoney(Math.max(0, Number(input.totalAmount) || 0));
+  const paidAmount = roundMoney(Math.max(0, Number(input.paidAmount) || 0));
+  const balanceAmount =
+    input.balanceAmount !== undefined
+      ? roundMoney(Math.max(0, Number(input.balanceAmount) || 0))
+      : roundMoney(Math.max(0, totalAmount - paidAmount));
+
+  const record: FormSubmissionRecord = {
+    id,
+    orgId: ORG_ID,
+    createdByUid: uid,
+    formType: input.formType,
+    refNumber,
+    date: dateStr,
+    monthKey,
+    submittedAt: nowIso,
+    updatedAt: nowIso,
+    completionStatus,
+    missingFields,
+    customerName: (input.customerName || '').trim() || 'Walk-in / Partial Entry',
+    customerPhone: (input.customerPhone || '').trim() || undefined,
+    productSummary: (input.productSummary || '').trim() || 'Manual / Partial Entry',
+    itemCount: Math.max(0, Math.round(Number(input.itemCount) || 0)),
+    totalAmount,
+    paidAmount,
+    balanceAmount,
+    paymentMethod: input.paymentMethod || 'Cash',
+    notes: (input.notes || '').trim() || undefined,
+    linkedRecordId: input.linkedRecordId,
+    createdBy: user.name || 'Showroom User',
+    rawPayload: input.rawPayload,
+  };
+
+  const existingIdx = db.formSubmissions.findIndex(f => f.id === record.id);
+  if (existingIdx >= 0) {
+    db.formSubmissions[existingIdx] = record;
+  } else {
+    db.formSubmissions.unshift(record);
+  }
+
+  saveDatabase(db);
+  persistBatchIfLive([{ collection: 'formSubmissions', id: record.id, data: record }]);
+
+  // Persist asynchronously across browser IndexedDB and server disk JSON (zero localStorage usage)
+  void idbSaveFormSubmission(record);
+  void postFormSubmissionToServer(record);
+
+  logAuditAction(
+    'Forms',
+    `${completionStatus} ${record.formType} Saved`,
+    `Saved ${completionStatus.toLowerCase()} ${record.formType} #${record.refNumber} (${record.customerName}) - Total PKR ${record.totalAmount.toLocaleString()}`,
+    record.id
+  );
+  return record;
+}
+
+export function deleteFormSubmissionRecord(id: string): void {
+  const db = getDatabase();
+  const safeId = sanitizeDocId(id);
+  if (!db.formSubmissions) db.formSubmissions = [];
+  db.formSubmissions = db.formSubmissions.filter(f => f.id !== safeId);
+  saveDatabase(db);
+  if (isCloudConnected()) {
+    deleteCloudDoc('formSubmissions', safeId).catch(() => {});
+  }
+  void idbDeleteFormSubmission(safeId);
+  void deleteFormSubmissionOnServer(safeId);
+}
+
+let formsHydrationPromise: Promise<FormSubmissionRecord[]> | null = null;
+
+export async function hydrateMonthlyFormsFromStorage(): Promise<FormSubmissionRecord[]> {
+  if (formsHydrationPromise) return formsHydrationPromise;
+  formsHydrationPromise = (async () => {
+    const [idbRows, serverRows] = await Promise.all([
+      idbGetAllFormSubmissions().catch(() => [] as FormSubmissionRecord[]),
+      fetchFormSubmissionsFromServer('all').catch(() => [] as FormSubmissionRecord[]),
+    ]);
+    const db = getDatabase();
+    if (!db.formSubmissions) db.formSubmissions = [];
+
+    const byId = new Map<string, FormSubmissionRecord>();
+    for (const existing of db.formSubmissions) {
+      if (existing?.id) byId.set(existing.id, existing);
+    }
+    for (const row of [...idbRows, ...serverRows]) {
+      if (!row?.id) continue;
+      const cur = byId.get(row.id);
+      const curMs = cur ? Date.parse(cur.updatedAt || cur.submittedAt || cur.date || '') || 0 : 0;
+      const rowMs = Date.parse(row.updatedAt || row.submittedAt || row.date || '') || 0;
+      if (!cur || rowMs >= curMs) {
+        byId.set(row.id, row);
+      }
+    }
+
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      (b.submittedAt || b.date || '').localeCompare(a.submittedAt || a.date || '')
+    );
+    db.formSubmissions = merged;
+
+    // Backfill IndexedDB if server had entries missing locally
+    for (const row of merged) {
+      if (!idbRows.some(r => r.id === row.id)) {
+        void idbSaveFormSubmission(row);
+      }
+    }
+
+    notifySubscribers();
+    return merged;
+  })().finally(() => {
+    formsHydrationPromise = null;
+  });
+  return formsHydrationPromise;
+}
+
+// ---------------- ORACLE DUMP (.DMP) MIGRATION (DWR / BACKCAT) ----------------
+
+export function getOracleMigrationSnapshot(): OracleMigrationSnapshot | null {
+  return oracleMigrationSnapshot;
+}
+
+export function getNextSaleSequenceRef(prefix?: string): string {
+  const settings = getDatabase().settings;
+  const resolvedPrefix = (prefix ?? settings.invoicePrefix) || 'INV-';
+  if (legacySaleOutNextSeq > 0) {
+    const seqNum = legacySaleOutNextSeq;
+    legacySaleOutNextSeq += 1;
+    return `${resolvedPrefix}${seqNum}`;
+  }
+  return `${resolvedPrefix}${Date.now().toString().slice(-5)}`;
+}
+
+export interface IngestOracleMigrationOptions {
+  sourceName?: string;
+  persistRemote?: boolean;
+  logMigrationAudit?: boolean;
+}
+
+function parseLegacyExportTimestamp(exportedAt?: string): string {
+  const ms = Date.parse(exportedAt || '');
+  if (Number.isFinite(ms)) {
+    return new Date(ms).toISOString().replace('T', ' ').substring(0, 19);
+  }
+  return '2026-12-02 19:44:42';
+}
+
+function firstField(rec: Record<string, string>, keys: string[], fallback = ''): string {
+  for (const k of keys) {
+    const val = rec[k];
+    if (val !== undefined && String(val).trim() !== '') {
+      return String(val).trim();
+    }
+  }
+  return fallback;
+}
+
+export function ingestOracleDumpMigration(
+  parsedOrRaw: ParsedOracleDump | string | ArrayBuffer | Uint8Array,
+  options: IngestOracleMigrationOptions = {}
+): OracleMigrationSnapshot {
+  const parsed: ParsedOracleDump =
+    typeof parsedOrRaw === 'string' || parsedOrRaw instanceof ArrayBuffer || parsedOrRaw instanceof Uint8Array
+      ? parseOracleDumpContent(parsedOrRaw)
+      : parsedOrRaw;
+
+  const db = getDatabase();
+  const uid = getActorUid();
+  const activeUser = getActiveUser();
+  const batchOps: BatchWriteOp[] = [];
+  const nowIso = new Date().toISOString();
+  const baseAuditTs = parseLegacyExportTimestamp(parsed.metadata.exportedAt);
+
+  // 1. Apply Oracle sequences (e.g. SALE_OUT_SEQ = 64075)
+  const saleSeq = parsed.sequences.find(s => s.name === 'SALE_OUT_SEQ');
+  if (saleSeq && saleSeq.startWith > legacySaleOutNextSeq) {
+    legacySaleOutNextSeq = saleSeq.startWith;
+  }
+
+  // 2. Upsert legacy operators into Staff Directory without duplicating existing records
+  for (const op of parsed.operators) {
+    const empId = sanitizeDocId(`EMP-DWR-${op.ucode}`);
+    if (!db.employees.some(e => e.id === empId || e.name.toUpperCase() === op.userName.toUpperCase())) {
+      const designation = op.userName.includes('ADMIN')
+        ? 'System Administrator (DWR)'
+        : op.userName.includes('LEDGER')
+        ? 'Accounts & Ledger Officer (DWR)'
+        : 'Showroom Operator (DWR)';
+      const newEmp: Employee & { orgId?: string } = {
+        id: empId,
+        orgId: ORG_ID,
+        name: op.userName.slice(0, 120),
+        phone: '0300-0000000',
+        cnic: '',
+        designation: designation.slice(0, 80),
+        department: `Branch ${op.branchCode}`.slice(0, 80),
+        joiningDate: baseAuditTs.slice(0, 10),
+        salary: 0,
+        status: 'Active',
+        shift: 'Migrated DWR Operator',
+        directoryType: 'Employee',
+        notes: `Migrated from Oracle DWR backup (UCODE: ${op.ucode}, Branch: ${op.branchCode}, ${op.eventCount} events)`,
+        updatedAt: nowIso,
+      };
+      db.employees.push(newEmp);
+      batchOps.push({ collection: 'employees', id: newEmp.id, data: newEmp });
+    }
+  }
+
+  // 3. Ingest AL_ACTIVITY rows into auditLogs (deduplicated by ID)
+  const existingLogIds = new Set(db.auditLogs.map(l => l.id));
+  const ingestedLogs: (AuditLog & { orgId?: string })[] = [];
+  parsed.activities.forEach((act, idx) => {
+    const logId = sanitizeDocId(act.id);
+    if (existingLogIds.has(logId)) return;
+    existingLogIds.add(logId);
+
+    // Offset seconds chronologically inside the backup date window
+    const secOffset = idx % 60;
+    const minOffset = Math.floor(idx / 60) % 60;
+    const basePrefix = baseAuditTs.slice(0, 14);
+    const ts = `${basePrefix}${String(minOffset).padStart(2, '0')}:${String(secOffset).padStart(2, '0')}`;
+
+    const entry: AuditLog & { orgId?: string } = {
+      id: logId,
+      orgId: ORG_ID,
+      timestamp: ts,
+      userId: uid,
+      userName: `${act.userName} (DWR #${act.ucode})`.slice(0, 120),
+      userRole: 'Administrator',
+      module: act.mappedModule.slice(0, 80),
+      action: `${act.action} (${act.formPath})`.slice(0, 120),
+      details: `[Branch ${act.branchCode} | ${act.mappedLabel}] ${act.details}`.slice(0, 990),
+      recordId: sanitizeDocId(act.requestId),
+    };
+    ingestedLogs.push(entry);
+    batchOps.push({ collection: 'auditLogs', id: entry.id, data: entry });
+  });
+
+  if (ingestedLogs.length > 0) {
+    db.auditLogs = [...ingestedLogs, ...db.auditLogs].slice(0, 1000);
+  }
+
+  // 4. Ingest Dealers -> suppliers (when SQL INSERT rows exist in .dmp/.sql)
+  for (let i = 0; i < parsed.sqlRecords.dealers.length; i++) {
+    const rec = parsed.sqlRecords.dealers[i];
+    const companyName = firstField(rec, ['DEALER_NAME', 'COMPANY_NAME', 'NAME', 'PARTY_NAME', 'COL_1'], `DWR Dealer ${i + 1}`).slice(0, 180);
+    const supId = sanitizeDocId(`SUP-DWR-${firstField(rec, ['ID', 'DEALER_ID', 'DCODE', 'CODE', 'COL_0'], String(i + 1))}`);
+    if (!db.suppliers.some(s => s.id === supId || s.companyName.toLowerCase() === companyName.toLowerCase())) {
+      const opening = roundMoney(Number(firstField(rec, ['OPENING_BALANCE', 'BALANCE', 'OP_BAL'], '0')) || 0);
+      const createdDate = baseAuditTs.slice(0, 10);
+      const supplier: Supplier & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
+        id: supId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        companyName,
+        contactPerson: firstField(rec, ['CONTACT_PERSON', 'OWNER_NAME', 'CONTACT'], companyName).slice(0, 120),
+        phone: firstField(rec, ['PHONE', 'MOBILE', 'CONTACT_NO', 'TEL'], '0300-0000000').slice(0, 40),
+        address: firstField(rec, ['ADDRESS', 'ADDR'], 'Migrated from Oracle DWR').slice(0, 300),
+        city: firstField(rec, ['CITY'], db.settings.city || 'Karachi').slice(0, 80),
+        openingBalance: opening,
+        currentBalance: opening,
+        paymentTerms: 'Migrated DWR Dealer',
+        createdAt: createdDate,
+        updatedAt: nowIso,
+      };
+      db.suppliers.unshift(supplier);
+      batchOps.push({ collection: 'suppliers', id: supplier.id, data: supplier });
+
+      if (opening > 0) {
+        const opVchId = sanitizeDocId(`VCH-OP-${supplier.id}`);
+        if (!db.vouchers.some(v => v.id === opVchId)) {
+          const opVch: Voucher & { orgId?: string; createdByUid?: string } = {
+            id: opVchId,
+            orgId: ORG_ID,
+            createdByUid: uid,
+            voucherNumber: `OP-${supplier.id.slice(-8)}`,
+            voucherType: 'Journal Voucher',
+            date: createdDate,
+            amount: opening,
+            entries: [
+              { accountId: ACCOUNT_IDS.RETAINED_EARNINGS, accountName: 'Retained Earnings', debit: opening, credit: 0 },
+              { accountId: ACCOUNT_IDS.ACCOUNTS_PAYABLE, accountName: 'Accounts Payable (Distributors & Suppliers)', debit: 0, credit: opening },
+            ],
+            narration: `Opening payable migrated for dealer ${companyName}`,
+            createdBy: 'Oracle DWR Migration',
+            status: 'Posted',
+            sourceRef: `REV-${supplier.id}`,
+          };
+          db.accounts = applyVoucherToAccounts(db.accounts, opVch.entries);
+          db.vouchers.unshift(opVch);
+          batchOps.push({ collection: 'vouchers', id: opVch.id, data: opVch });
+        }
+      }
+    }
+  }
+
+  // 5. Ingest Customers -> customers
+  for (let i = 0; i < parsed.sqlRecords.customers.length; i++) {
+    const rec = parsed.sqlRecords.customers[i];
+    const name = firstField(rec, ['CUSTOMER_NAME', 'CUST_NAME', 'NAME', 'PARTY_NAME', 'COL_1'], `DWR Customer ${i + 1}`).slice(0, 160);
+    const custId = sanitizeDocId(`CUST-DWR-${firstField(rec, ['ID', 'CUSTOMER_ID', 'CCODE', 'CODE', 'COL_0'], String(i + 1))}`);
+    if (!db.customers.some(c => c.id === custId || c.name.toLowerCase() === name.toLowerCase())) {
+      const bal = roundMoney(Number(firstField(rec, ['BALANCE', 'OPENING_BALANCE', 'OP_BAL'], '0')) || 0);
+      const createdDate = baseAuditTs.slice(0, 10);
+      const customer: Customer & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
+        id: custId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        name,
+        phone: firstField(rec, ['PHONE', 'MOBILE', 'CONTACT_NO'], '0300-0000000').slice(0, 40),
+        cnic: firstField(rec, ['CNIC', 'NIC'], '').slice(0, 32),
+        address: firstField(rec, ['ADDRESS', 'ADDR'], 'Migrated from DWR').slice(0, 300),
+        city: firstField(rec, ['CITY'], db.settings.city || 'Karachi').slice(0, 80),
+        openingBalance: bal,
+        currentBalance: bal,
+        creditLimit: 500000,
+        customerType: 'Retail',
+        createdAt: createdDate,
+        notes: 'Migrated from Oracle DWR dump',
+        updatedAt: nowIso,
+      };
+      db.customers.unshift(customer);
+      batchOps.push({ collection: 'customers', id: customer.id, data: customer });
+
+      if (bal > 0) {
+        const opVchId = sanitizeDocId(`VCH-OP-${customer.id}`);
+        if (!db.vouchers.some(v => v.id === opVchId)) {
+          const opVch: Voucher & { orgId?: string; createdByUid?: string } = {
+            id: opVchId,
+            orgId: ORG_ID,
+            createdByUid: uid,
+            voucherNumber: `OP-${customer.id.slice(-8)}`,
+            voucherType: 'Journal Voucher',
+            date: createdDate,
+            amount: bal,
+            entries: [
+              { accountId: ACCOUNT_IDS.ACCOUNTS_RECEIVABLE, accountName: 'Accounts Receivable (Customers)', debit: bal, credit: 0 },
+              { accountId: ACCOUNT_IDS.RETAINED_EARNINGS, accountName: 'Retained Earnings', debit: 0, credit: bal },
+            ],
+            narration: `Opening receivable migrated for customer ${name}`,
+            createdBy: 'Oracle DWR Migration',
+            status: 'Posted',
+            sourceRef: `REV-${customer.id}`,
+          };
+          db.accounts = applyVoucherToAccounts(db.accounts, opVch.entries);
+          db.vouchers.unshift(opVch);
+          batchOps.push({ collection: 'vouchers', id: opVch.id, data: opVch });
+        }
+      }
+    }
+  }
+
+  // 6. Ingest Items -> products (setting openingStock so Item Stock Ledger reconciles 100%)
+  for (let i = 0; i < parsed.sqlRecords.items.length; i++) {
+    const rec = parsed.sqlRecords.items[i];
+    const name = firstField(rec, ['ITEM_NAME', 'PRODUCT_NAME', 'NAME', 'DESCRIPTION', 'COL_1'], `DWR Item ${i + 1}`).slice(0, 200);
+    const prodId = sanitizeDocId(`PRD-DWR-${firstField(rec, ['ITEM_ID', 'ID', 'ICODE', 'CODE', 'COL_0'], String(i + 1))}`);
+    if (!db.products.some(p => p.id === prodId || p.name.toLowerCase() === name.toLowerCase())) {
+      const purchasePrice = Math.max(0, Number(firstField(rec, ['PURCHASE_PRICE', 'COST', 'COST_PRICE', 'RATE'], '0')) || 0);
+      const retailPrice = Math.max(0, Number(firstField(rec, ['SALE_PRICE', 'RETAIL_PRICE', 'PRICE'], String(purchasePrice))) || purchasePrice);
+      const qty = Math.max(0, Math.round(Number(firstField(rec, ['QTY', 'STOCK_QTY', 'STOCK', 'BALANCE_QTY'], '0')) || 0));
+      const product: Product & { orgId?: string; updatedAt?: string } = {
+        id: prodId,
+        orgId: ORG_ID,
+        name,
+        category: firstField(rec, ['CATEGORY', 'CAT_NAME'], 'Appliances').slice(0, 80),
+        brand: firstField(rec, ['BRAND', 'COMPANY'], 'General').slice(0, 80),
+        modelNumber: firstField(rec, ['MODEL', 'MODEL_NO', 'SKU'], `DWR-${i + 1}`).slice(0, 80),
+        sku: firstField(rec, ['SKU', 'ITEM_CODE', 'ICODE'], prodId).slice(0, 80),
+        barcode: firstField(rec, ['BARCODE'], prodId).slice(0, 80),
+        unit: 'Unit',
+        purchasePrice,
+        retailPrice,
+        minSalePrice: retailPrice,
+        stockQuantity: qty,
+        openingStock: qty,
+        minStockLevel: 1,
+        warrantyMonths: 12,
+        hasSerialTracking: false,
+        updatedAt: nowIso,
+      };
+      db.products.unshift(product);
+      batchOps.push({ collection: 'products', id: product.id, data: product });
+
+      const stockValue = roundMoney(qty * purchasePrice);
+      if (stockValue > 0) {
+        const opStkVchId = sanitizeDocId(`VCH-OP-STK-${product.id}`);
+        if (!db.vouchers.some(v => v.id === opStkVchId)) {
+          const opStkVch: Voucher & { orgId?: string; createdByUid?: string } = {
+            id: opStkVchId,
+            orgId: ORG_ID,
+            createdByUid: uid,
+            voucherNumber: `OPSTK-${product.id.slice(-7)}`,
+            voucherType: 'Journal Voucher',
+            date: baseAuditTs.slice(0, 10),
+            amount: stockValue,
+            entries: [
+              { accountId: ACCOUNT_IDS.INVENTORY, accountName: 'Finished Electronics Merchandise Inventory', debit: stockValue, credit: 0 },
+              { accountId: ACCOUNT_IDS.OWNER_CAPITAL, accountName: 'Owner Capital', debit: 0, credit: stockValue },
+            ],
+            narration: `Opening stock valuation for migrated item ${name} (${qty} units)`,
+            createdBy: 'Oracle DWR Migration',
+            status: 'Posted',
+            sourceRef: product.id,
+          };
+          db.accounts = applyVoucherToAccounts(db.accounts, opStkVch.entries);
+          db.vouchers.unshift(opStkVch);
+          batchOps.push({ collection: 'vouchers', id: opStkVch.id, data: opStkVch });
+        }
+      }
+    }
+  }
+
+  // 7. Ingest Cash Sales & Credit/Wholesale Sales -> customers + sales + vouchers + formSubmissions
+  const allSaleSql = [
+    ...parsed.sqlRecords.cashSales.map(rec => ({ rec, mode: 'Cash' as const })),
+    ...parsed.sqlRecords.creditSales.map(rec => ({ rec, mode: 'Wholesale' as const })),
+  ];
+  for (let i = 0; i < allSaleSql.length; i++) {
+    const { rec, mode } = allSaleSql[i];
+    const invNo = firstField(rec, ['INVOICE_NO', 'INV_NO', 'BILL_NO', 'ID', 'COL_0'], `DWR-INV-${i + 1}`).slice(0, 64);
+    const saleId = sanitizeDocId(`DWR-SALE-${invNo}`);
+    if (!db.sales.some(s => s.id === saleId || s.invoiceNumber === invNo)) {
+      const total = roundMoney(Math.max(0, Number(firstField(rec, ['GRAND_TOTAL', 'TOTAL_AMOUNT', 'AMOUNT', 'NET_TOTAL'], '0')) || 0));
+      const paid = roundMoney(Math.min(total, Math.max(0, Number(firstField(rec, ['PAID_AMOUNT', 'RECEIVED', 'CASH_PAID'], mode === 'Cash' ? String(total) : '0')) || 0)));
+      const bal = roundMoney(Math.max(0, total - paid));
+      const custName = firstField(rec, ['CUSTOMER_NAME', 'PARTY_NAME', 'CUST_NAME'], 'DWR Migrated Customer').slice(0, 160);
+      const custPhone = firstField(rec, ['PHONE', 'MOBILE'], '0300-0000000').slice(0, 40);
+      const itemName = firstField(rec, ['ITEM_NAME', 'PRODUCT_NAME', 'DESCRIPTION'], 'Legacy DWR Sale Item').slice(0, 180);
+      const saleQty = Math.max(1, Math.round(Number(firstField(rec, ['QTY', 'QUANTITY'], '1')) || 1));
+      const saleDate = firstField(rec, ['SALE_DATE', 'INV_DATE', 'DATE'], baseAuditTs.slice(0, 10)).slice(0, 10);
+
+      // Ensure customer exists and balance matches Customer Ledger
+      let matchedCustomer = db.customers.find(c => c.name.toLowerCase() === custName.toLowerCase());
+      if (!matchedCustomer) {
+        const newCustId = sanitizeDocId(`CUST-DWR-${custName.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 24)}-${i + 1}`);
+        matchedCustomer = {
+          id: newCustId,
+          orgId: ORG_ID,
+          createdByUid: uid,
+          name: custName,
+          phone: custPhone,
+          cnic: '',
+          address: 'Migrated from Oracle DWR',
+          city: db.settings.city || 'Karachi',
+          openingBalance: 0,
+          currentBalance: 0,
+          creditLimit: 500000,
+          customerType: mode === 'Wholesale' ? 'Wholesale' : 'Retail',
+          createdAt: saleDate,
+          notes: 'Auto-linked during Oracle DWR migration',
+          updatedAt: nowIso,
+        } as Customer & { orgId?: string; createdByUid?: string; updatedAt?: string };
+        db.customers.unshift(matchedCustomer);
+      }
+      if (bal > 0) {
+        matchedCustomer.currentBalance = roundMoney(matchedCustomer.currentBalance + bal);
+      }
+      batchOps.push({ collection: 'customers', id: matchedCustomer.id, data: { ...matchedCustomer, orgId: ORG_ID } });
+
+      // Resolve inventory item only if tracked with sufficient stock so stock ledger stays reconciled
+      const matchedProduct = db.products.find(p => p.name.toLowerCase() === itemName.toLowerCase());
+      const hasStockForDeduction = Boolean(matchedProduct && matchedProduct.stockQuantity >= saleQty);
+      if (matchedProduct && hasStockForDeduction) {
+        matchedProduct.stockQuantity = Math.round(matchedProduct.stockQuantity - saleQty);
+        (matchedProduct as any).updatedAt = nowIso;
+        batchOps.push({ collection: 'products', id: matchedProduct.id, data: { ...matchedProduct, orgId: ORG_ID } });
+      }
+
+      const sale: SalesInvoice & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
+        id: saleId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        invoiceNumber: invNo,
+        customerId: matchedCustomer.id,
+        customerName: matchedCustomer.name,
+        customerPhone: matchedCustomer.phone,
+        saleType: mode,
+        date: saleDate,
+        items: [{
+          productId: hasStockForDeduction && matchedProduct ? matchedProduct.id : 'PRD-DWR-MIGRATED',
+          productName: itemName,
+          brand: matchedProduct?.brand || 'DWR',
+          modelNumber: matchedProduct?.modelNumber || 'LEGACY',
+          quantity: saleQty,
+          unitPrice: roundMoney(total / saleQty),
+          costPrice: hasStockForDeduction && matchedProduct ? matchedProduct.purchasePrice : 0,
+          discount: 0,
+          total,
+        }],
+        subTotal: total,
+        discount: 0,
+        tax: 0,
+        grandTotal: total,
+        paidAmount: paid,
+        changeAmount: 0,
+        remainingBalance: bal,
+        paymentMethod: 'Cash',
+        status: 'Completed',
+        salesPerson: firstField(rec, ['USER_NAME', 'CREATED_BY'], 'DWR Operator').slice(0, 120),
+        notes: 'Migrated from Oracle DWR dump',
+        updatedAt: nowIso,
+      };
+      db.sales.unshift(sale);
+      batchOps.push({ collection: 'sales', id: sale.id, data: sale });
+
+      const saleVoucher = buildSalesVoucher(sale, sale.salesPerson, uid);
+      db.accounts = applyVoucherToAccounts(db.accounts, saleVoucher.entries);
+      db.vouchers.unshift(saleVoucher);
+      batchOps.push({ collection: 'vouchers', id: saleVoucher.id, data: { ...saleVoucher, orgId: ORG_ID } });
+
+      const formId = sanitizeDocId(`FRM-DWR-${invNo}`);
+      if (!db.formSubmissions.some(f => f.id === formId)) {
+        const frm: FormSubmissionRecord = {
+          id: formId,
+          orgId: ORG_ID,
+          createdByUid: uid,
+          formType: mode === 'Wholesale' ? 'Wholesale' : 'Sale Invoice',
+          refNumber: invNo,
+          date: saleDate,
+          monthKey: resolveMonthKey(saleDate),
+          submittedAt: nowIso,
+          updatedAt: nowIso,
+          completionStatus: 'Complete',
+          missingFields: [],
+          customerName: matchedCustomer.name,
+          customerPhone: matchedCustomer.phone,
+          productSummary: itemName,
+          itemCount: saleQty,
+          totalAmount: total,
+          paidAmount: paid,
+          balanceAmount: bal,
+          paymentMethod: 'Cash',
+          linkedRecordId: sale.id,
+          createdBy: sale.salesPerson,
+        };
+        db.formSubmissions.unshift(frm);
+        batchOps.push({ collection: 'formSubmissions', id: frm.id, data: frm });
+      }
+    }
+  }
+
+  // 8. Ingest Purchase Returns -> suppliers + purchaseReturns + vouchers + stock
+  for (let i = 0; i < parsed.sqlRecords.purchaseReturns.length; i++) {
+    const rec = parsed.sqlRecords.purchaseReturns[i];
+    const retNo = firstField(rec, ['RETURN_NO', 'PR_NO', 'ID', 'COL_0'], `DWR-PRET-${i + 1}`).slice(0, 64);
+    const retId = sanitizeDocId(`PRTN-DWR-${retNo}`);
+    if (!db.purchaseReturns.some(r => r.id === retId || r.returnNumber === retNo)) {
+      const total = roundMoney(Math.max(0, Number(firstField(rec, ['GRAND_TOTAL', 'TOTAL_AMOUNT', 'AMOUNT'], '0')) || 0));
+      const dealerName = firstField(rec, ['DEALER_NAME', 'SUPPLIER_NAME'], 'DWR Dealer').slice(0, 180);
+      const itemName = firstField(rec, ['ITEM_NAME', 'PRODUCT_NAME'], 'Legacy Return Item').slice(0, 160);
+      const retQty = Math.max(1, Math.round(Number(firstField(rec, ['QTY', 'QUANTITY'], '1')) || 1));
+      const retDate = firstField(rec, ['RETURN_DATE', 'DATE'], baseAuditTs.slice(0, 10)).slice(0, 32);
+
+      // Resolve dealer in db.suppliers (auto-creating if missing) so Supplier Ledger stays 100% synced
+      let matchedDealer = db.suppliers.find(s => s.companyName.toLowerCase() === dealerName.toLowerCase());
+      if (!matchedDealer) {
+        const newSupId = sanitizeDocId(`SUP-DWR-${dealerName.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 24)}-${i + 1}`);
+        matchedDealer = {
+          id: newSupId,
+          orgId: ORG_ID,
+          createdByUid: uid,
+          companyName: dealerName,
+          contactPerson: dealerName,
+          phone: '0300-0000000',
+          address: 'Migrated from Oracle DWR',
+          city: db.settings.city || 'Karachi',
+          openingBalance: 0,
+          currentBalance: 0,
+          paymentTerms: 'Migrated DWR Dealer',
+          createdAt: retDate,
+          updatedAt: nowIso,
+        } as Supplier & { orgId?: string; createdByUid?: string; updatedAt?: string };
+        db.suppliers.unshift(matchedDealer);
+      }
+
+      const refundMethod: PurchaseReturn['refundMethod'] =
+        matchedDealer.currentBalance >= total ? 'Deduct Payable' : 'Cash Refund';
+      if (refundMethod === 'Deduct Payable') {
+        matchedDealer.currentBalance = roundMoney(matchedDealer.currentBalance - total);
+      }
+      batchOps.push({ collection: 'suppliers', id: matchedDealer.id, data: { ...matchedDealer, orgId: ORG_ID } });
+
+      const matchedProduct = db.products.find(p => p.name.toLowerCase() === itemName.toLowerCase());
+      const canDeductProduct = Boolean(matchedProduct && matchedProduct.stockQuantity >= retQty);
+      if (matchedProduct && canDeductProduct) {
+        matchedProduct.stockQuantity = Math.round(matchedProduct.stockQuantity - retQty);
+        (matchedProduct as any).updatedAt = nowIso;
+        batchOps.push({ collection: 'products', id: matchedProduct.id, data: { ...matchedProduct, orgId: ORG_ID } });
+      }
+
+      const pr: PurchaseReturn & { orgId?: string; createdByUid?: string } = {
+        id: retId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        returnNumber: retNo,
+        originalPurchaseNo: firstField(rec, ['PURCHASE_NO', 'PINV_NO', 'ORIG_NO'], 'DWR-PUR').slice(0, 64),
+        supplierId: matchedDealer.id,
+        supplierName: matchedDealer.companyName,
+        date: retDate,
+        items: [{
+          productId: canDeductProduct && matchedProduct ? matchedProduct.id : 'PRD-DWR-MIGRATED',
+          productName: itemName,
+          quantity: retQty,
+          purchasePrice: roundMoney(total / retQty),
+          total,
+          reason: firstField(rec, ['REASON', 'REMARKS'], 'DWR Purchase Return').slice(0, 200),
+        }],
+        grandTotal: total,
+        refundMethod,
+        remarks: 'Migrated from Oracle DWR dump',
+        processedBy: firstField(rec, ['USER_NAME'], 'DWR Operator').slice(0, 120),
+      };
+      db.purchaseReturns.unshift(pr);
+      batchOps.push({ collection: 'purchaseReturns', id: pr.id, data: pr });
+
+      const prVoucher = buildPurchaseReturnVoucher(pr, pr.processedBy, uid);
+      db.accounts = applyVoucherToAccounts(db.accounts, prVoucher.entries);
+      db.vouchers.unshift(prVoucher);
+      batchOps.push({ collection: 'vouchers', id: prVoucher.id, data: { ...prVoucher, orgId: ORG_ID } });
+    }
+  }
+
+  // 9. Ingest Installments
+  for (let i = 0; i < parsed.sqlRecords.installments.length; i++) {
+    const rec = parsed.sqlRecords.installments[i];
+    const accNo = firstField(rec, ['ACCOUNT_NO', 'INST_NO', 'ID', 'COL_0'], `DWR-INST-${i + 1}`).slice(0, 64);
+    const instId = sanitizeDocId(`INST-DWR-${accNo}`);
+    if (!db.installments.some(a => a.id === instId || a.accountNumber === accNo)) {
+      const cashPrice = roundMoney(Math.max(0, Number(firstField(rec, ['CASH_PRICE', 'PRICE', 'TOTAL'], '0')) || 0));
+      const down = roundMoney(Math.max(0, Number(firstField(rec, ['ADVANCE', 'DOWN_PAYMENT'], '0')) || 0));
+      const financed = roundMoney(Math.max(0, cashPrice - down));
+      const months = Math.max(1, Math.min(60, Math.round(Number(firstField(rec, ['MONTHS', 'DURATION'], '12')) || 12)));
+      const custName = firstField(rec, ['CUSTOMER_NAME', 'NAME'], 'DWR Installment Customer').slice(0, 160);
+      const acc: InstallmentAccount & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
+        id: instId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        accountNumber: accNo,
+        customerId: 'CUST-DWR-MIGRATED',
+        customerName: custName,
+        customerPhone: firstField(rec, ['PHONE', 'MOBILE'], '').slice(0, 40),
+        customerCnic: firstField(rec, ['CNIC'], '').slice(0, 32),
+        customerAddress: firstField(rec, ['ADDRESS'], 'Migrated DWR').slice(0, 300),
+        productId: 'PRD-DWR-MIGRATED',
+        productName: firstField(rec, ['ITEM_NAME', 'PRODUCT_NAME'], 'Migrated Appliance').slice(0, 200),
+        productModel: firstField(rec, ['MODEL'], 'DWR').slice(0, 80),
+        salesInvoiceNo: accNo,
+        cashPrice,
+        downPayment: down,
+        financedAmount: financed,
+        markupPercentage: 0,
+        markupAmount: 0,
+        totalFinancedPayable: financed,
+        totalPayableWithDown: cashPrice,
+        durationMonths: months,
+        monthlyInstallment: months > 0 ? Math.round(financed / months) : financed,
+        startDate: baseAuditTs.slice(0, 10),
+        firstDueDate: baseAuditTs.slice(0, 10),
+        recoveryOfficerId: uid,
+        recoveryOfficerName: activeUser.name || 'Showroom Officer',
+        totalReceived: down,
+        remainingBalance: financed,
+        status: financed === 0 ? 'Completed' : 'Active',
+        schedule: [],
+        notes: 'Migrated from Oracle DWR dump',
+        updatedAt: nowIso,
+      };
+      db.installments.unshift(acc);
+      batchOps.push({ collection: 'installments', id: acc.id, data: acc });
+    }
+  }
+
+  // 10. Ingest Journal Vouchers / Cash Receipts -> vouchers + Chart of Accounts
+  for (let i = 0; i < parsed.sqlRecords.vouchers.length; i++) {
+    const rec = parsed.sqlRecords.vouchers[i];
+    const vchNo = firstField(rec, ['VOUCHER_NO', 'JV_NO', 'ID', 'COL_0'], `DWR-JV-${i + 1}`).slice(0, 64);
+    const vchId = sanitizeDocId(`VCH-DWR-${vchNo}`);
+    if (!db.vouchers.some(v => v.id === vchId || v.voucherNumber === vchNo)) {
+      const amount = roundMoney(Math.max(0, Number(firstField(rec, ['AMOUNT', 'DEBIT', 'CREDIT'], '0')) || 0));
+      const partyName = firstField(rec, ['PARTY_NAME', 'CUSTOMER_NAME', 'DEALER_NAME'], '');
+      const matchedCust = partyName ? db.customers.find(c => c.name.toLowerCase() === partyName.toLowerCase()) : undefined;
+      const matchedSupp = !matchedCust && partyName ? db.suppliers.find(s => s.companyName.toLowerCase() === partyName.toLowerCase()) : undefined;
+      const voucher: Voucher & { orgId?: string; createdByUid?: string } = {
+        id: vchId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        voucherNumber: vchNo,
+        voucherType: 'Journal Voucher',
+        date: firstField(rec, ['V_DATE', 'DATE'], baseAuditTs.slice(0, 10)).slice(0, 32),
+        ...(matchedCust ? { partyType: 'Customer' as const, partyId: matchedCust.id, partyName: matchedCust.name } : {}),
+        ...(matchedSupp ? { partyType: 'Supplier' as const, partyId: matchedSupp.id, partyName: matchedSupp.companyName } : {}),
+        amount,
+        entries: matchedSupp
+          ? [
+              { accountId: ACCOUNT_IDS.ACCOUNTS_PAYABLE, accountName: 'Accounts Payable (Distributors & Suppliers)', debit: amount, credit: 0 },
+              { accountId: ACCOUNT_IDS.CASH, accountName: 'Cash in Hand', debit: 0, credit: amount },
+            ]
+          : [
+              { accountId: ACCOUNT_IDS.CASH, accountName: 'Cash in Hand', debit: amount, credit: 0 },
+              { accountId: ACCOUNT_IDS.ACCOUNTS_RECEIVABLE, accountName: 'Accounts Receivable', debit: 0, credit: amount },
+            ],
+        narration: firstField(rec, ['NARRATION', 'REMARKS', 'DESCRIPTION'], `Migrated DWR voucher #${vchNo}`).slice(0, 500),
+        createdBy: firstField(rec, ['USER_NAME'], 'WR LEDGER').slice(0, 120),
+        status: 'Posted',
+      };
+      if (matchedCust && amount > 0) {
+        matchedCust.currentBalance = roundMoney(matchedCust.currentBalance - amount);
+        batchOps.push({ collection: 'customers', id: matchedCust.id, data: { ...matchedCust, orgId: ORG_ID } });
+      }
+      if (matchedSupp && amount > 0) {
+        matchedSupp.currentBalance = roundMoney(matchedSupp.currentBalance - amount);
+        batchOps.push({ collection: 'suppliers', id: matchedSupp.id, data: { ...matchedSupp, orgId: ORG_ID } });
+      }
+      db.accounts = applyVoucherToAccounts(db.accounts, voucher.entries);
+      db.vouchers.unshift(voucher);
+      batchOps.push({ collection: 'vouchers', id: voucher.id, data: voucher });
+    }
+  }
+
+  // 11. Ingest Installment Commitments -> installmentCommitments
+  for (let i = 0; i < parsed.sqlRecords.commitments.length; i++) {
+    const rec = parsed.sqlRecords.commitments[i];
+    const comId = sanitizeDocId(`COM-DWR-${firstField(rec, ['ID', 'COMM_ID', 'ACCOUNT_NO', 'COL_0'], String(i + 1))}`);
+    if (!db.installmentCommitments.some(c => c.id === comId)) {
+      const commitment: InstallmentCommitment = {
+        id: comId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        installmentAccountId: sanitizeDocId(`INST-DWR-${firstField(rec, ['ACCOUNT_NO', 'INST_NO'], '1')}`),
+        accountNumber: firstField(rec, ['ACCOUNT_NO', 'INST_NO'], `DWR-INST-${i + 1}`).slice(0, 64),
+        customerId: 'CUST-DWR-MIGRATED',
+        customerName: firstField(rec, ['CUSTOMER_NAME', 'NAME'], 'DWR Customer').slice(0, 160),
+        customerPhone: firstField(rec, ['PHONE', 'MOBILE'], '').slice(0, 40),
+        commitmentDate: firstField(rec, ['COMMITMENT_DATE', 'DUE_DATE', 'DATE'], baseAuditTs.slice(0, 10)).slice(0, 32),
+        promisedAmount: Math.max(0, Number(firstField(rec, ['PROMISED_AMOUNT', 'AMOUNT'], '0')) || 0),
+        status: 'Pending',
+        officerName: firstField(rec, ['OFFICER_NAME', 'USER_NAME'], 'NAQASH').slice(0, 120),
+        remarks: firstField(rec, ['REMARKS', 'NOTES'], 'Migrated from Oracle DWR dump').slice(0, 500),
+        createdAt: nowIso,
+      };
+      db.installmentCommitments.unshift(commitment);
+      batchOps.push({ collection: 'installmentCommitments', id: commitment.id, data: commitment });
+    }
+  }
+
+  // 12. Ingest Targets -> targets
+  for (let i = 0; i < parsed.sqlRecords.targets.length; i++) {
+    const rec = parsed.sqlRecords.targets[i];
+    const tgtId = sanitizeDocId(`TGT-DWR-${firstField(rec, ['ID', 'TARGET_ID', 'COL_0'], String(i + 1))}`);
+    if (!db.targets.some(t => t.id === tgtId)) {
+      const target: Target & { orgId?: string } = {
+        id: tgtId,
+        orgId: ORG_ID,
+        targetType: firstField(rec, ['TARGET_TYPE', 'TYPE'], '').toLowerCase().includes('rec') ? 'Recovery' : 'Sales',
+        period: 'Monthly',
+        monthYear: firstField(rec, ['MONTH_YEAR', 'MONTH'], baseAuditTs.slice(0, 7)).slice(0, 16),
+        targetAmount: Math.max(0, Number(firstField(rec, ['TARGET_AMOUNT', 'AMOUNT'], '0')) || 0),
+        achievedAmount: Math.max(0, Number(firstField(rec, ['ACHIEVED_AMOUNT', 'ACHIEVED'], '0')) || 0),
+        assignedTo: firstField(rec, ['ASSIGNED_TO', 'USER_NAME'], 'Showroom').slice(0, 120),
+        status: 'In Progress',
+      };
+      db.targets.unshift(target);
+      batchOps.push({ collection: 'targets', id: target.id, data: target });
+    }
+  }
+
+  const snapshot: OracleMigrationSnapshot = {
+    version: 1,
+    sourceName: options.sourceName || parsed.metadata.dumpPath || 'wr_backup_final_02122026.dmp',
+    migratedAt: nowIso,
+    metadata: parsed.metadata,
+    sequences: parsed.sequences,
+    operators: parsed.operators,
+    moduleCatalog: parsed.moduleCatalog,
+    counts: {
+      sequences: parsed.sequences.length,
+      operators: parsed.operators.length,
+      activities: parsed.activities.length,
+      modules: parsed.moduleCatalog.length,
+      dealers: parsed.sqlRecords.dealers.length,
+      customers: parsed.sqlRecords.customers.length,
+      items: parsed.sqlRecords.items.length,
+      sales: parsed.sqlRecords.cashSales.length + parsed.sqlRecords.creditSales.length,
+      purchaseReturns: parsed.sqlRecords.purchaseReturns.length,
+      installments: parsed.sqlRecords.installments.length,
+      commitments: parsed.sqlRecords.commitments.length,
+      vouchers: parsed.sqlRecords.vouchers.length,
+      targets: parsed.sqlRecords.targets.length,
+    },
+    activities: parsed.activities,
+  };
+
+  oracleMigrationSnapshot = snapshot;
+  saveDatabase(db);
+  persistBatchIfLive(batchOps);
+
+  if (options.logMigrationAudit !== false) {
+    logAuditAction(
+      'Migration',
+      'Oracle Dump (.dmp) Ingested',
+      `Ingested ${parsed.metadata.schema} dump (${snapshot.sourceName}): ${parsed.sequences.length} sequences, ${parsed.operators.length} operators, ${parsed.activities.length} AL_ACTIVITY rows.`,
+      sanitizeDocId(`MIG-${parsed.metadata.schema}-${parsed.metadata.instScn}`)
+    );
+  }
+
+  if (options.persistRemote !== false) {
+    void idbSaveOracleMigrationSnapshot(snapshot);
+    void postOracleMigrationToServer(snapshot);
+  }
+
+  return snapshot;
+}
+
+let oracleMigrationHydrationPromise: Promise<OracleMigrationSnapshot | null> | null = null;
+
+export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrationSnapshot | null> {
+  if (oracleMigrationHydrationPromise) return oracleMigrationHydrationPromise;
+  oracleMigrationHydrationPromise = (async () => {
+    const [idbSnap, serverSnap] = await Promise.all([
+      idbLoadOracleMigrationSnapshot().catch(() => null),
+      fetchOracleMigrationFromServer().catch(() => null),
+    ]);
+
+    const chosen = serverSnap || idbSnap;
+    if (!chosen) {
+      // Auto-ingest the user's provided DWR backup dump on showroom startup so legacy records are immediately ready
+      return ingestOracleDumpMigration(PROVIDED_DWR_BACKUP_DUMP, {
+        sourceName: 'wr_backup_final_02122026.dmp',
+        persistRemote: true,
+        logMigrationAudit: true,
+      });
+    }
+
+    // Rehydrate saved snapshot into active memory without re-posting unnecessarily
+    oracleMigrationSnapshot = chosen;
+    const saleSeq = chosen.sequences.find(s => s.name === 'SALE_OUT_SEQ');
+    if (saleSeq && saleSeq.startWith > legacySaleOutNextSeq) {
+      legacySaleOutNextSeq = saleSeq.startWith;
+    }
+
+    const db = getDatabase();
+    const uid = getActorUid();
+    const baseAuditTs = parseLegacyExportTimestamp(chosen.metadata.exportedAt);
+
+    for (const op of chosen.operators) {
+      const empId = sanitizeDocId(`EMP-DWR-${op.ucode}`);
+      if (!db.employees.some(e => e.id === empId || e.name.toUpperCase() === op.userName.toUpperCase())) {
+        db.employees.push({
+          id: empId,
+          name: op.userName.slice(0, 120),
+          phone: '0300-0000000',
+          cnic: '',
+          designation: op.userName.includes('ADMIN')
+            ? 'System Administrator (DWR)'
+            : op.userName.includes('LEDGER')
+            ? 'Accounts & Ledger Officer (DWR)'
+            : 'Showroom Operator (DWR)',
+          department: `Branch ${op.branchCode}`.slice(0, 80),
+          joiningDate: baseAuditTs.slice(0, 10),
+          salary: 0,
+          status: 'Active',
+          shift: 'Migrated DWR Operator',
+          directoryType: 'Employee',
+          notes: `Migrated from Oracle DWR backup (UCODE: ${op.ucode}, Branch: ${op.branchCode})`,
+        });
+      }
+    }
+
+    const existingLogIds = new Set(db.auditLogs.map(l => l.id));
+    const rehydratedLogs: AuditLog[] = [];
+    chosen.activities.forEach((act, idx) => {
+      const logId = sanitizeDocId(act.id);
+      if (existingLogIds.has(logId)) return;
+      existingLogIds.add(logId);
+      const secOffset = idx % 60;
+      const minOffset = Math.floor(idx / 60) % 60;
+      const ts = `${baseAuditTs.slice(0, 14)}${String(minOffset).padStart(2, '0')}:${String(secOffset).padStart(2, '0')}`;
+      rehydratedLogs.push({
+        id: logId,
+        timestamp: ts,
+        userId: uid,
+        userName: `${act.userName} (DWR #${act.ucode})`,
+        userRole: 'Administrator',
+        module: act.mappedModule,
+        action: `${act.action} (${act.formPath})`,
+        details: `[Branch ${act.branchCode} | ${act.mappedLabel}] ${act.details}`,
+        recordId: sanitizeDocId(act.requestId),
+      });
+    });
+
+    if (rehydratedLogs.length > 0) {
+      db.auditLogs = [...rehydratedLogs, ...db.auditLogs].slice(0, 1000);
+    }
+
+    if (!idbSnap) {
+      void idbSaveOracleMigrationSnapshot(chosen);
+    }
+    notifySubscribers();
+    return chosen;
+  })().finally(() => {
+    oracleMigrationHydrationPromise = null;
+  });
+  return oracleMigrationHydrationPromise;
+}
+
+// ---------------- COMPREHENSIVE AUDIT & RECONCILIATION CHECK ----------------
+
+export interface AuditDiscrepancy {
+  area: 'Inventory' | 'Purchases' | 'Dealer Ledger' | 'Customer Ledger' | 'Accounting' | 'Oracle Migration';
+  recordId: string;
+  label: string;
+  expected: number | string;
+  actual: number | string;
+  difference: number | string;
+  message: string;
+}
+
+export interface ErpAuditReport {
+  checkedAt: string;
+  overallStatus: 'PASS' | 'DISCREPANCY_FOUND';
+  scorePercent: number;
+  inventory: {
+    productsChecked: number;
+    matchedCount: number;
+    totalUnits: number;
+    totalStockValue: number;
+    ledgerReconciled: boolean;
+  };
+  purchases: {
+    purchaseInvoicesChecked: number;
+    purchaseReturnsChecked: number;
+    matchedCount: number;
+    totalPurchasesValue: number;
+    totalReturnsValue: number;
+  };
+  dealerLedgers: {
+    dealersChecked: number;
+    matchedCount: number;
+    totalPayables: number;
+  };
+  customerLedgers: {
+    customersChecked: number;
+    matchedCount: number;
+    totalReceivables: number;
+  };
+  accounting: {
+    vouchersChecked: number;
+    balancedVouchersCount: number;
+    trialBalanceDebits: number;
+    trialBalanceCredits: number;
+    trialBalanceMatched: boolean;
+  };
+  oracleMigration: {
+    loaded: boolean;
+    schema: string;
+    exportedAt: string;
+    sequencesVerified: number;
+    operatorsVerified: number;
+    activitiesInAuditLog: number;
+    modulesReady: number;
+  };
+  discrepancies: AuditDiscrepancy[];
+}
+
+export function runComprehensiveErpAuditCheck(): ErpAuditReport {
+  const db = getDatabase();
+  const discrepancies: AuditDiscrepancy[] = [];
+
+  // 1. Inventory & Item Stock Ledger Audit
+  let invMatched = 0;
+  let totalUnits = 0;
+  let totalStockValue = 0;
+  for (const prod of db.products) {
+    totalUnits += Math.round(Number(prod.stockQuantity) || 0);
+    totalStockValue = roundMoney(totalStockValue + (Number(prod.stockQuantity) || 0) * (Number(prod.purchasePrice) || 0));
+    const ledger = getItemStockLedger(prod.id);
+    const hasLedgerOrOpening = prod.openingStock !== undefined || ledger.length > 0;
+    const ledgerClosingQty = ledger.length > 0 ? ledger[ledger.length - 1].runningQty : 0;
+
+    if (prod.stockQuantity < 0) {
+      discrepancies.push({
+        area: 'Inventory',
+        recordId: prod.id,
+        label: prod.name,
+        expected: '>= 0',
+        actual: prod.stockQuantity,
+        difference: prod.stockQuantity,
+        message: `Negative stock balance (${prod.stockQuantity}) detected on ${prod.name}.`,
+      });
+    } else if (hasLedgerOrOpening && ledgerClosingQty !== prod.stockQuantity) {
+      discrepancies.push({
+        area: 'Inventory',
+        recordId: prod.id,
+        label: prod.name,
+        expected: ledgerClosingQty,
+        actual: prod.stockQuantity,
+        difference: prod.stockQuantity - ledgerClosingQty,
+        message: `Item stock quantity (${prod.stockQuantity}) differs from Stock Ledger closing (${ledgerClosingQty}).`,
+      });
+    } else {
+      invMatched += 1;
+    }
+  }
+
+  // 2. Purchases & Purchase Returns Integrity
+  let purchasesMatched = 0;
+  let totalPurchasesValue = 0;
+  for (const pur of db.purchases) {
+    if (pur.status !== 'Draft') {
+      totalPurchasesValue = roundMoney(totalPurchasesValue + pur.grandTotal);
+    }
+    const calcBal = roundMoney(pur.grandTotal - pur.paidAmount);
+    const hasSupplier = db.suppliers.some(s => s.id === pur.supplierId);
+    if (Math.abs(calcBal - pur.remainingBalance) >= 0.01) {
+      discrepancies.push({
+        area: 'Purchases',
+        recordId: pur.id,
+        label: pur.invoiceNumber,
+        expected: calcBal,
+        actual: pur.remainingBalance,
+        difference: roundMoney(pur.remainingBalance - calcBal),
+        message: `Purchase #${pur.invoiceNumber} remaining balance mismatch.`,
+      });
+    } else if (!hasSupplier) {
+      discrepancies.push({
+        area: 'Purchases',
+        recordId: pur.id,
+        label: pur.invoiceNumber,
+        expected: pur.supplierId,
+        actual: 'Missing Dealer',
+        difference: 'Orphan',
+        message: `Purchase #${pur.invoiceNumber} references missing dealer ${pur.supplierName}.`,
+      });
+    } else {
+      purchasesMatched += 1;
+    }
+  }
+
+  let totalReturnsValue = 0;
+  for (const pr of db.purchaseReturns) {
+    totalReturnsValue = roundMoney(totalReturnsValue + pr.grandTotal);
+    const hasSupplier = db.suppliers.some(s => s.id === pr.supplierId);
+    const itemsSum = roundMoney(pr.items.reduce((s, item) => s + item.total, 0));
+    if (!hasSupplier) {
+      discrepancies.push({
+        area: 'Purchases',
+        recordId: pr.id,
+        label: pr.returnNumber,
+        expected: pr.supplierName,
+        actual: 'Missing Dealer',
+        difference: 'Orphan',
+        message: `Purchase Return #${pr.returnNumber} references missing dealer ${pr.supplierName}.`,
+      });
+    } else if (Math.abs(itemsSum - pr.grandTotal) >= 0.01) {
+      discrepancies.push({
+        area: 'Purchases',
+        recordId: pr.id,
+        label: pr.returnNumber,
+        expected: itemsSum,
+        actual: pr.grandTotal,
+        difference: roundMoney(pr.grandTotal - itemsSum),
+        message: `Purchase Return #${pr.returnNumber} items sum differs from grand total.`,
+      });
+    } else {
+      purchasesMatched += 1;
+    }
+  }
+
+  // 3. Dealer / Supplier Ledgers Audit
+  let dealersMatched = 0;
+  let totalPayables = 0;
+  for (const supp of db.suppliers) {
+    totalPayables = roundMoney(totalPayables + supp.currentBalance);
+    const entries = getSupplierLedgerEntries(supp.id);
+    const ledgerBal = entries.length > 0 ? entries[entries.length - 1].balance : roundMoney(supp.openingBalance);
+    const currentBal = roundMoney(supp.currentBalance);
+    if (Math.abs(ledgerBal - currentBal) >= 0.01) {
+      discrepancies.push({
+        area: 'Dealer Ledger',
+        recordId: supp.id,
+        label: supp.companyName,
+        expected: ledgerBal,
+        actual: currentBal,
+        difference: roundMoney(currentBal - ledgerBal),
+        message: `Dealer "${supp.companyName}" balance (${currentBal}) does not match ledger closing (${ledgerBal}).`,
+      });
+    } else {
+      dealersMatched += 1;
+    }
+  }
+
+  // 4. Customer Ledgers Audit
+  let customersMatched = 0;
+  let totalReceivables = 0;
+  for (const cust of db.customers) {
+    totalReceivables = roundMoney(totalReceivables + cust.currentBalance);
+    const entries = getCustomerLedgerEntries(cust.id);
+    const ledgerBal = entries.length > 0 ? entries[entries.length - 1].balance : roundMoney(cust.openingBalance);
+    const currentBal = roundMoney(cust.currentBalance);
+    if (Math.abs(ledgerBal - currentBal) >= 0.01) {
+      discrepancies.push({
+        area: 'Customer Ledger',
+        recordId: cust.id,
+        label: cust.name,
+        expected: ledgerBal,
+        actual: currentBal,
+        difference: roundMoney(currentBal - ledgerBal),
+        message: `Customer "${cust.name}" balance (${currentBal}) does not match ledger closing (${ledgerBal}).`,
+      });
+    } else {
+      customersMatched += 1;
+    }
+  }
+
+  // 5. Accounting Vouchers & Trial Balance Audit
+  let balancedVouchersCount = 0;
+  const activeVouchers = db.vouchers.filter(v => v.status !== 'Cancelled');
+  for (const v of activeVouchers) {
+    const dr = roundMoney(v.entries.reduce((s, e) => s + roundMoney(e.debit || 0), 0));
+    const cr = roundMoney(v.entries.reduce((s, e) => s + roundMoney(e.credit || 0), 0));
+    if (Math.abs(dr - cr) >= 0.01) {
+      discrepancies.push({
+        area: 'Accounting',
+        recordId: v.id,
+        label: v.voucherNumber,
+        expected: dr,
+        actual: cr,
+        difference: roundMoney(dr - cr),
+        message: `Voucher #${v.voucherNumber} is out of balance (Dr ${dr} vs Cr ${cr}).`,
+      });
+    } else {
+      balancedVouchersCount += 1;
+    }
+  }
+
+  const trial = getHeadWiseBalanceReport();
+  if (!trial.isBalanced) {
+    discrepancies.push({
+      area: 'Accounting',
+      recordId: 'TRIAL-BALANCE',
+      label: 'Head-Wise Trial Balance',
+      expected: trial.totalDebit,
+      actual: trial.totalCredit,
+      difference: roundMoney(trial.totalDebit - trial.totalCredit),
+      message: `Trial Balance out of balance (Dr ${trial.totalDebit} vs Cr ${trial.totalCredit}).`,
+    });
+  }
+
+  // 6. Oracle DWR Migration Completeness Audit
+  const mig = oracleMigrationSnapshot;
+  let sequencesVerified = 0;
+  let operatorsVerified = 0;
+  let activitiesInAuditLog = 0;
+  let modulesReady = 0;
+
+  if (!mig) {
+    discrepancies.push({
+      area: 'Oracle Migration',
+      recordId: 'DWR-SNAPSHOT',
+      label: 'Oracle Dump Snapshot',
+      expected: 'Loaded (DWR)',
+      actual: 'Not Loaded',
+      difference: 'Missing',
+      message: 'Oracle DWR backup snapshot has not been ingested into active ERP storage yet.',
+    });
+  } else {
+    sequencesVerified = mig.sequences.length;
+    modulesReady = mig.moduleCatalog.length;
+
+    for (const op of mig.operators) {
+      const exists = db.employees.some(
+        e => e.id === sanitizeDocId(`EMP-DWR-${op.ucode}`) || e.name.toUpperCase() === op.userName.toUpperCase()
+      );
+      if (exists) {
+        operatorsVerified += 1;
+      } else {
+        discrepancies.push({
+          area: 'Oracle Migration',
+          recordId: `OP-${op.ucode}`,
+          label: op.userName,
+          expected: 'Present in Staff Directory',
+          actual: 'Missing',
+          difference: 1,
+          message: `Legacy DWR operator ${op.userName} (UCODE ${op.ucode}) missing from Staff Directory.`,
+        });
+      }
+    }
+
+    const logIdSet = new Set(db.auditLogs.map(l => l.id));
+    for (const act of mig.activities) {
+      if (logIdSet.has(sanitizeDocId(act.id))) {
+        activitiesInAuditLog += 1;
+      }
+    }
+    if (activitiesInAuditLog < mig.activities.length) {
+      discrepancies.push({
+        area: 'Oracle Migration',
+        recordId: 'AL_ACTIVITY',
+        label: 'AL_ACTIVITY Audit Stream',
+        expected: mig.activities.length,
+        actual: activitiesInAuditLog,
+        difference: mig.activities.length - activitiesInAuditLog,
+        message: `${mig.activities.length - activitiesInAuditLog} AL_ACTIVITY rows missing from active Audit Logs.`,
+      });
+    }
+  }
+
+  const totalChecks =
+    db.products.length +
+    db.purchases.length +
+    db.purchaseReturns.length +
+    db.suppliers.length +
+    db.customers.length +
+    activeVouchers.length +
+    1 + // Trial balance
+    (mig ? mig.operators.length + 1 : 1);
+  const passedChecks = Math.max(0, totalChecks - discrepancies.length);
+  const scorePercent = totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 1000) / 10 : 100;
+
+  return {
+    checkedAt: new Date().toISOString(),
+    overallStatus: discrepancies.length === 0 ? 'PASS' : 'DISCREPANCY_FOUND',
+    scorePercent,
+    inventory: {
+      productsChecked: db.products.length,
+      matchedCount: invMatched,
+      totalUnits,
+      totalStockValue,
+      ledgerReconciled: invMatched === db.products.length,
+    },
+    purchases: {
+      purchaseInvoicesChecked: db.purchases.length,
+      purchaseReturnsChecked: db.purchaseReturns.length,
+      matchedCount: purchasesMatched,
+      totalPurchasesValue,
+      totalReturnsValue,
+    },
+    dealerLedgers: {
+      dealersChecked: db.suppliers.length,
+      matchedCount: dealersMatched,
+      totalPayables,
+    },
+    customerLedgers: {
+      customersChecked: db.customers.length,
+      matchedCount: customersMatched,
+      totalReceivables,
+    },
+    accounting: {
+      vouchersChecked: activeVouchers.length,
+      balancedVouchersCount,
+      trialBalanceDebits: trial.totalDebit,
+      trialBalanceCredits: trial.totalCredit,
+      trialBalanceMatched: trial.isBalanced,
+    },
+    oracleMigration: {
+      loaded: Boolean(mig),
+      schema: mig?.metadata.schema || 'N/A',
+      exportedAt: mig?.metadata.exportedAt || 'N/A',
+      sequencesVerified,
+      operatorsVerified,
+      activitiesInAuditLog,
+      modulesReady,
+    },
+    discrepancies,
+  };
+}
+
+
+

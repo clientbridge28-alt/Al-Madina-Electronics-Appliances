@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Plus, Search, CheckCircle, Clock, X, Edit3, AlertCircle,
-  CalendarClock, MessageSquare, Handshake, Send, Loader2, Camera, UserPlus, Trash2, FileSpreadsheet
+  CalendarClock, MessageSquare, Handshake, Send, Loader2, Camera, Trash2, FileSpreadsheet
 } from 'lucide-react';
 import {
   getInstallmentAccounts,
@@ -19,10 +19,12 @@ import {
   getProducts,
   getEmployees,
   getSettings,
+  submitMonthlyFormRecord,
   subscribeToDatabase,
 } from '../../services/storage';
 import { Customer, InstallmentAccount, InstallmentCommitment, InstallmentScheduleItem } from '../../types/erp';
 import { Badge } from '../common/Badge';
+import { InstallmentPlanBuilder, InstallmentPlanDraftPayload } from './InstallmentPlanBuilder';
 import { authorizedApiFetch } from '../../services/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { exportInstallmentsToExcel } from '../../services/excelService';
@@ -56,8 +58,12 @@ async function compressPhotoToDataUrl(file: File, maxDim = 480, quality = 0.65):
   });
 }
 
-export const InstallmentsView: React.FC = () => {
-  const { can } = useAuth();
+interface InstallmentsViewProps {
+  autoOpenNewTick?: number;
+}
+
+export const InstallmentsView: React.FC<InstallmentsViewProps> = ({ autoOpenNewTick = 0 }) => {
+  const { can, isOwner } = useAuth();
   const [, setDbTick] = useState(0);
   useEffect(() => subscribeToDatabase(() => setDbTick(t => t + 1)), []);
 
@@ -139,62 +145,16 @@ export const InstallmentsView: React.FC = () => {
   const [smsSending, setSmsSending] = useState(false);
   const [smsError, setSmsError] = useState('');
 
-  // New Installment form
-  const [accountNumberInput, setAccountNumberInput] = useState(
-    () => `INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`
-  );
-  const [customerId, setCustomerId] = useState(customers[0]?.id || '');
-  const [customerFatherName, setCustomerFatherName] = useState(customers[0]?.fatherName || '');
-  const [customerPhoto, setCustomerPhoto] = useState('');
-  const [productId, setProductId] = useState(products[0]?.id || '');
-  const [selectedSerial, setSelectedSerial] = useState('');
-  const [slipNo, setSlipNo] = useState('');
-  const [locationSector, setLocationSector] = useState('');
-  const [subArea, setSubArea] = useState('');
-  const [mobile2, setMobile2] = useState('');
-  const [profession, setProfession] = useState('');
-  const [referenceName, setReferenceName] = useState('');
-  const [cashPrice, setCashPrice] = useState(products[0]?.retailPrice || 135000);
-  const [downPayment, setDownPayment] = useState(35000);
-  const [markupPercent, setMarkupPercent] = useState(settings.defaultMarkupRate || 20);
-  const [durationMonths, setDurationMonths] = useState(12);
-  const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
-  const [guarantor1Name, setGuarantor1Name] = useState('');
-  const [guarantor1FatherName, setGuarantor1FatherName] = useState('');
-  const [guarantor1Phone, setGuarantor1Phone] = useState('');
-  const [guarantor1Cnic, setGuarantor1Cnic] = useState('');
-  const [guarantor1Rel, setGuarantor1Rel] = useState('');
-  const [guarantor1Address, setGuarantor1Address] = useState('');
-  const [guarantor2Name, setGuarantor2Name] = useState('');
-  const [guarantor2FatherName, setGuarantor2FatherName] = useState('');
-  const [guarantor2Phone, setGuarantor2Phone] = useState('');
-  const [guarantor2Cnic, setGuarantor2Cnic] = useState('');
-  const [guarantor2Rel, setGuarantor2Rel] = useState('');
-  const [guarantor2Address, setGuarantor2Address] = useState('');
+  // Selected Quick Customer bridge for InstallmentPlanBuilder
+  const [quickCreatedCustomerId, setQuickCreatedCustomerId] = useState('');
   const [recoveryOfficerId, setRecoveryOfficerId] = useState(employees[3]?.id || employees[0]?.id || '');
 
-  const selectedCustomerObj = useMemo(
-    () => customers.find(c => c.id === customerId),
-    [customers, customerId]
-  );
-
   useEffect(() => {
-    if (!customerId && customers.length > 0) {
-      setCustomerId(customers[0].id);
-      setCustomerFatherName(customers[0].fatherName || '');
+    if (autoOpenNewTick > 0) {
+      setModalError('');
+      setShowNewModal(true);
     }
-  }, [customers, customerId]);
-
-  useEffect(() => {
-    if (!productId && products.length > 0) {
-      const first = products[0];
-      setProductId(first.id);
-      setCashPrice(first.retailPrice);
-      setDownPayment(Math.round(first.retailPrice * 0.25));
-      const firstSerial = first.serials?.find(s => s.status === 'In Stock')?.serialNumber || '';
-      setSelectedSerial(firstSerial);
-    }
-  }, [products, productId]);
+  }, [autoOpenNewTick]);
 
   useEffect(() => {
     if (!recoveryOfficerId && employees.length > 0) {
@@ -207,31 +167,6 @@ export const InstallmentsView: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Bank' | 'Cheque'>('Cash');
   const [paymentRemarks, setPaymentRemarks] = useState('');
   const [lastReceiptNo, setLastReceiptNo] = useState<string | null>(null);
-
-  const financedAmount = Math.max(0, cashPrice - downPayment);
-  const markupAmount = Math.round((financedAmount * markupPercent) / 100);
-  const totalFinancedPayable = financedAmount + markupAmount;
-  const monthlyInstallment = Math.round(totalFinancedPayable / Math.max(1, durationMonths));
-  const totalPayableWithDown = totalFinancedPayable + downPayment;
-
-  const handleCustomerChange = (cId: string) => {
-    setCustomerId(cId);
-    const cust = customers.find(c => c.id === cId);
-    setCustomerFatherName(cust?.fatherName || '');
-    if (cust?.locationSector) setLocationSector(cust.locationSector);
-    if (cust?.subArea) setSubArea(cust.subArea);
-  };
-
-  const handleProductChange = (pId: string) => {
-    setProductId(pId);
-    const prod = products.find(p => p.id === pId);
-    if (prod) {
-      setCashPrice(prod.retailPrice);
-      setDownPayment(Math.round(prod.retailPrice * 0.25));
-      const firstSerial = prod.serials?.find(s => s.status === 'In Stock')?.serialNumber || '';
-      setSelectedSerial(firstSerial);
-    }
-  };
 
   const handlePhotoFileSelect = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -256,22 +191,17 @@ export const InstallmentsView: React.FC = () => {
 
   const handleQuickCreateCustomer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!qcName.trim() || !qcPhone.trim()) {
-      setModalError('Customer Name and Phone are required.');
-      return;
-    }
+    const cleanName = qcName.trim() || 'Walk-in Customer';
+    const cleanPhone = qcPhone.trim() || 'N/A';
     const newId = `CUST-${Date.now().toString().slice(-5)}`;
     const newCust: Customer = {
       id: newId,
-      name: qcName.trim(),
-      fatherName: qcFatherName.trim() || undefined,
-      phone: qcPhone.trim(),
-      whatsapp: qcPhone.trim(),
-      cnic: qcCnic.trim() || '00000-0000000-0',
-      address: qcAddress.trim() || qcSector.trim() || 'Showroom Walk-in',
+      name: cleanName,
+      phone: cleanPhone,
+      whatsapp: cleanPhone,
+      cnic: '',
+      address: 'Showroom Walk-in',
       city: settings.city || 'Karachi',
-      locationSector: qcSector.trim() || undefined,
-      subArea: qcSubArea.trim() || undefined,
       openingBalance: 0,
       currentBalance: 0,
       creditLimit: 500000,
@@ -279,14 +209,7 @@ export const InstallmentsView: React.FC = () => {
       createdAt: new Date().toISOString().split('T')[0],
     };
     saveCustomer(newCust);
-    setCustomerId(newId);
-    setCustomerFatherName(newCust.fatherName || '');
-    if (qcSector.trim()) {
-      setLocationSector(qcSector.trim());
-    }
-    if (qcSubArea.trim()) {
-      setSubArea(qcSubArea.trim());
-    }
+    setQuickCreatedCustomerId(newId);
     setQcName('');
     setQcFatherName('');
     setQcPhone('');
@@ -351,105 +274,128 @@ export const InstallmentsView: React.FC = () => {
     [installments]
   );
 
-  const handleCreateAccount = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateAccountFromBuilder = (payload: InstallmentPlanDraftPayload): boolean => {
     setModalError('');
-    const cust = customers.find(c => c.id === customerId);
-    const prod = products.find(p => p.id === productId);
+    const cust = customers.find(c => c.id === payload.customerId);
     const recOfficer = employees.find(emp => emp.id === recoveryOfficerId);
+    const firstItem = payload.items[0];
 
-    if (!cust || !prod) {
-      const msg = 'Please select or create a valid customer and product first.';
-      setModalError(msg);
-      setNotice({ type: 'error', text: msg });
-      return;
+    const resolvedCustName = cust?.name || payload.manualCustomerName || '';
+    const resolvedCustPhone = cust?.phone || payload.manualCustomerPhone || '';
+    const resolvedProdName =
+      payload.items.length > 0
+        ? payload.items.map(i => `${i.productName} x${i.quantity}`).join(', ')
+        : payload.manualProductName || '';
+
+    const missingFields: string[] = [];
+    if (!resolvedCustName) missingFields.push('Customer Name');
+    if (!resolvedCustPhone) missingFields.push('Customer Phone');
+    if (!resolvedProdName) missingFields.push('Product');
+    if (payload.totalPayableWithDown <= 0 && payload.cashPrice <= 0) {
+      missingFields.push('Installment Price');
     }
 
-    const accountNo = (
-      accountNumberInput.trim() || `INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`
-    ).slice(0, 64);
-
-    const scheduleItems: InstallmentScheduleItem[] = [];
-    const safeMonths = Math.max(1, Math.min(60, Math.round(durationMonths || 12)));
-    const monthlyPrincipal = Math.round(financedAmount / safeMonths);
-    const monthlyMarkup = Math.round(markupAmount / safeMonths);
-
-    for (let i = 1; i <= safeMonths; i++) {
-      const due = new Date(startDate);
-      due.setMonth(due.getMonth() + i);
-      const dueStr = due.toISOString().split('T')[0];
-
-      scheduleItems.push({
-        installmentNumber: i,
-        dueDate: dueStr,
-        principalAmount: monthlyPrincipal,
-        markupAmount: monthlyMarkup,
-        totalDue: monthlyInstallment,
-        paidAmount: 0,
-        remainingAmount: monthlyInstallment,
-        status: i === 1 ? 'Due' : 'Upcoming',
-      });
-    }
+    const totalUnitQty =
+      payload.items.length > 0
+        ? payload.items.reduce((sum, i) => sum + i.quantity, 0)
+        : resolvedProdName
+        ? 1
+        : 0;
 
     try {
-      createInstallmentAccount({
-        accountNumber: accountNo,
-        slipNo: slipNo.trim() || undefined,
-        customerId: cust.id,
-        customerName: cust.name,
-        customerFatherName: customerFatherName.trim() || cust.fatherName || undefined,
-        customerPhone: cust.phone,
-        mobile2: mobile2.trim() || undefined,
-        customerCnic: cust.cnic,
-        customerAddress: cust.address,
-        customerPhoto: customerPhoto || undefined,
-        locationSector: locationSector.trim() || undefined,
-        subArea: subArea.trim() || undefined,
-        profession: profession.trim() || undefined,
-        referenceName: referenceName.trim() || undefined,
-        productId: prod.id,
-        productName: prod.name,
-        productModel: prod.modelNumber,
-        productSerial: selectedSerial || undefined,
-        salesInvoiceNo: `INV-${Date.now().toString().slice(-4)}`,
-        cashPrice,
-        installmentPrice: totalPayableWithDown,
-        downPayment,
-        financedAmount,
-        markupPercentage: markupPercent,
-        markupAmount,
-        totalFinancedPayable,
-        totalPayableWithDown,
-        durationMonths: safeMonths,
-        monthlyInstallment,
-        startDate,
-        firstDueDate: scheduleItems[0]?.dueDate || startDate,
-        guarantor1Name: guarantor1Name.trim() || undefined,
-        guarantor1FatherName: guarantor1FatherName.trim() || undefined,
-        guarantor1Phone: guarantor1Phone.trim() || undefined,
-        guarantor1Cnic: guarantor1Cnic.trim() || undefined,
-        guarantor1Relation: guarantor1Rel.trim() || undefined,
-        guarantor1Address: guarantor1Address.trim() || undefined,
-        guarantor2Name: guarantor2Name.trim() || undefined,
-        guarantor2FatherName: guarantor2FatherName.trim() || undefined,
-        guarantor2Phone: guarantor2Phone.trim() || undefined,
-        guarantor2Cnic: guarantor2Cnic.trim() || undefined,
-        guarantor2Relation: guarantor2Rel.trim() || undefined,
-        guarantor2Address: guarantor2Address.trim() || undefined,
-        recoveryOfficerId: recOfficer?.id || 'EMP-04',
-        recoveryOfficerName: recOfficer?.name || 'Shahid Mehmood',
-        schedule: scheduleItems,
+      let createdAccId: string | undefined;
+      if (payload.items.length > 0 || payload.totalPayableWithDown > 0 || payload.cashPrice > 0) {
+        const created = createInstallmentAccount(
+          {
+            accountNumber: payload.accountNumber,
+            customerId: cust?.id || 'CUST-WALKIN',
+            customerName: resolvedCustName || 'Partial Customer',
+            customerFatherName: payload.customerFatherName || cust?.fatherName || undefined,
+            customerPhone: resolvedCustPhone,
+            customerCnic: cust?.cnic || '',
+            customerAddress: cust?.address || '',
+            productId: firstItem?.productId || 'PROD-MANUAL',
+            productName: resolvedProdName || 'Manual Installment Item',
+            productModel: firstItem?.modelNumber || '',
+            productSerial: firstItem?.selectedSerial || undefined,
+            engineNumber: firstItem?.engineNumber || undefined,
+            chassisNumber: firstItem?.chassisNumber || undefined,
+            registrationNumber: firstItem?.registrationNumber || undefined,
+            items: payload.items.length > 0 ? payload.items : undefined,
+            stockDeducted: payload.items.length > 0,
+            salesInvoiceNo: `INV-${Date.now().toString().slice(-4)}`,
+            cashPrice: payload.cashPrice,
+            installmentPrice: payload.totalPayableWithDown,
+            downPayment: payload.downPayment,
+            financedAmount: payload.financedAmount,
+            markupPercentage: payload.markupPercentage,
+            markupAmount: payload.markupAmount,
+            totalFinancedPayable: payload.totalFinancedPayable,
+            totalPayableWithDown: payload.totalPayableWithDown,
+            durationMonths: payload.durationMonths,
+            monthlyInstallment: payload.monthlyInstallment,
+            startDate: payload.startDate,
+            firstDueDate: payload.firstDueDate,
+            guarantor1Name: payload.guarantor1Name || undefined,
+            guarantor1Phone: payload.guarantor1Phone || undefined,
+            recoveryOfficerId: recOfficer?.id || 'EMP-04',
+            recoveryOfficerName: recOfficer?.name || 'Shahid Mehmood',
+            schedule: payload.schedule,
+            notes: payload.notes || undefined,
+          },
+          {
+            deductStock: payload.items.length > 0,
+            allowNegativeStock: isOwner && payload.allowNegativeOverride,
+          }
+        );
+        createdAccId = created.id;
+      }
+
+      const savedForm = submitMonthlyFormRecord({
+        formType: 'Installment',
+        refNumber: payload.accountNumber,
+        date: payload.startDate,
+        customerName: resolvedCustName || 'Partial Customer',
+        customerPhone: resolvedCustPhone || undefined,
+        productSummary: resolvedProdName
+          ? `${resolvedProdName} (${payload.durationMonths}m)`
+          : `Installment (${payload.durationMonths}m)`,
+        itemCount: totalUnitQty,
+        totalAmount: payload.totalPayableWithDown,
+        paidAmount: payload.downPayment,
+        balanceAmount: payload.totalFinancedPayable,
+        paymentMethod: 'Installment',
+        notes: payload.notes || undefined,
+        linkedRecordId: createdAccId,
+        missingFields,
+        rawPayload: {
+          accountNumber: payload.accountNumber,
+          customerName: resolvedCustName,
+          customerPhone: resolvedCustPhone,
+          productName: resolvedProdName,
+          cashPrice: payload.cashPrice,
+          downPayment: payload.downPayment,
+          markupPercent: payload.markupPercentage,
+          durationMonths: payload.durationMonths,
+          monthlyInstallment: payload.monthlyInstallment,
+          guarantor1Name: payload.guarantor1Name,
+          guarantor1Phone: payload.guarantor1Phone,
+        },
       });
 
       setShowNewModal(false);
-      setCustomerPhoto('');
-      setAccountNumberInput(`INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`);
+      setQuickCreatedCustomerId('');
       setNotice({
         type: 'success',
-        text: `Installment Account #${accountNo} created with ${safeMonths}-month schedule.`,
+        text:
+          savedForm.completionStatus === 'Complete'
+            ? `Installment Account #${payload.accountNumber} saved with ${payload.durationMonths}-month schedule${payload.items.length > 0 ? ' & stock deducted' : ''}.`
+            : `Partial Installment #${payload.accountNumber} saved for this month (Missing: ${savedForm.missingFields.join(', ')}) — visible on Dashboard.`,
       });
+      return true;
     } catch (err: any) {
       setModalError(err?.message || 'Unable to save installment plan.');
+      return false;
     }
   };
 
@@ -660,10 +606,10 @@ export const InstallmentsView: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-black text-slate-900 tracking-tight">
-            Installments & Recovery Portfolio
+            Installments
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Financing plans, rescheduling, payment commitments, dual guarantors & SMS reminders
+            Financing plans, monthly schedules &amp; payment collection
           </p>
         </div>
 
@@ -716,7 +662,6 @@ export const InstallmentsView: React.FC = () => {
           <button
             onClick={() => {
               setModalError('');
-              setAccountNumberInput(`INST-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`);
               setShowNewModal(true);
             }}
             className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2 text-xs font-bold text-white shadow-sm transition whitespace-nowrap shrink-0"
@@ -1087,6 +1032,12 @@ export const InstallmentsView: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-4">
                         <p className="font-semibold text-slate-800">{a.productName}</p>
+                        {(a.engineNumber || a.chassisNumber) && (
+                          <p className="text-[10px] font-mono text-slate-500">
+                            {a.engineNumber ? `Eng: ${a.engineNumber}` : ''}{' '}
+                            {a.chassisNumber ? `• Chs: ${a.chassisNumber}` : ''}
+                          </p>
+                        )}
                         <p className="text-[11px] text-slate-400 font-mono">
                           {a.guarantor1Name ? `G1: ${a.guarantor1Name}` : 'G1: —'}
                           {a.guarantor2Name ? ` • G2: ${a.guarantor2Name}` : ''}
@@ -1238,14 +1189,16 @@ export const InstallmentsView: React.FC = () => {
         </>
       )}
 
-      {/* New Installment Plan Modal */}
+      {/* Unified Multi-Item Installment Plan Modal */}
       {showNewModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="w-full max-w-4xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+          <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div>
-                <h3 className="text-base font-bold text-slate-900">New Electronics / Bike Installment Plan</h3>
-                <p className="text-xs text-slate-400">Custom Account #, Sub-Area, Photo Form & Dual Optional Guarantors (Zamin)</p>
+                <h3 className="text-base font-bold text-slate-900">Installment Plan &amp; Schedule Form</h3>
+                <p className="text-xs text-slate-500">
+                  Add single or multiple items (bike, fridges, fans), auto-deduct stock, set Advance, Total Payment / Qist &amp; Months.
+                </p>
               </div>
               <button onClick={() => setShowNewModal(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="h-5 w-5" />
@@ -1264,450 +1217,49 @@ export const InstallmentsView: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleCreateAccount} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Account # (Editable)</label>
-                  <input
-                    type="text"
-                    value={accountNumberInput}
-                    onChange={e => setAccountNumberInput(e.target.value)}
-                    placeholder="e.g. 4B-102 or INST-2026-001"
-                    className="w-full rounded-xl border border-slate-200 bg-white p-2.5 font-mono font-bold text-blue-700"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-slate-700 font-semibold">Customer Profile *</label>
-                    <button
-                      type="button"
-                      onClick={() => setShowQuickCustomerModal(true)}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:text-blue-700"
-                    >
-                      <UserPlus className="h-3 w-3" />
-                      <span>+ Quick Customer</span>
-                    </button>
-                  </div>
-                  <select
-                    value={customerId}
-                    onChange={e => handleCustomerChange(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
-                  >
-                    <option value="">{customers.length === 0 ? 'No customers found' : 'Select Customer...'}</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.phone})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Financed Appliance / Vehicle *</label>
-                  <select
-                    value={productId}
-                    onChange={e => handleProductChange(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
-                  >
-                    <option value="">{products.length === 0 ? 'No products found' : 'Select Product...'}</option>
-                    {products.map(p => (
-                      <option key={p.id} value={p.id}>
-                        {p.brand} - {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Recovery Officer</label>
-                  <select
-                    value={recoveryOfficerId}
-                    onChange={e => setRecoveryOfficerId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-white p-2.5"
-                  >
-                    <option value="">{employees.length === 0 ? 'No officers found' : 'Select Officer...'}</option>
-                    {employees.map(emp => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.name} ({emp.designation})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {selectedCustomerObj && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 items-center">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">
-                      Customer Father Name (Waldiyat)
-                    </label>
-                    <input
-                      type="text"
-                      value={customerFatherName}
-                      onChange={e => setCustomerFatherName(e.target.value)}
-                      placeholder="S/O / Father Name"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div className="text-[11px] text-slate-600">
-                    <span className="font-bold text-slate-700">CNIC:</span> {selectedCustomerObj.cnic || '—'}
-                    <br />
-                    <span className="font-bold text-slate-700">Address:</span> {selectedCustomerObj.address || '—'}
-                  </div>
-                  <div className="flex items-center justify-end gap-2">
-                    {customerPhoto ? (
-                      <div className="flex items-center gap-2">
-                        <img
-                          src={customerPhoto}
-                          alt="Customer Form"
-                          className="h-11 w-11 rounded-lg object-cover border border-slate-300"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setCustomerPhoto('')}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>Remove</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-blue-300 bg-blue-50/70 text-blue-700 font-bold cursor-pointer hover:bg-blue-100/70">
-                        <Camera className="h-3.5 w-3.5" />
-                        <span>Upload Customer / Form Photo</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={e => handlePhotoFileSelect(e, setCustomerPhoto)}
-                          className="hidden"
-                        />
-                      </label>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                <input
-                  type="text"
-                  placeholder="Slip / File #"
-                  value={slipNo}
-                  onChange={e => setSlipNo(e.target.value)}
-                  className="rounded-xl border border-slate-200 p-2 font-mono"
-                />
-                <input
-                  type="text"
-                  placeholder="Area / Sector"
-                  value={locationSector}
-                  onChange={e => setLocationSector(e.target.value)}
-                  className="rounded-xl border border-slate-200 p-2"
-                />
-                <input
-                  type="text"
-                  placeholder="Sub-Area / Block (4B, 4A)"
-                  value={subArea}
-                  onChange={e => setSubArea(e.target.value)}
-                  className="rounded-xl border border-slate-200 p-2"
-                />
-                <input
-                  type="text"
-                  placeholder="Alternate Mobile"
-                  value={mobile2}
-                  onChange={e => setMobile2(e.target.value)}
-                  className="rounded-xl border border-slate-200 p-2"
-                />
-                <input
-                  type="text"
-                  placeholder="Profession / Job"
-                  value={profession}
-                  onChange={e => setProfession(e.target.value)}
-                  className="rounded-xl border border-slate-200 p-2"
-                />
-                <input
-                  type="text"
-                  placeholder="Reference Name"
-                  value={referenceName}
-                  onChange={e => setReferenceName(e.target.value)}
-                  className="rounded-xl border border-slate-200 p-2"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 font-mono">
-                <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">
-                    Installment Price (₨)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={cashPrice}
-                    onChange={e => setCashPrice(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">
-                    Down Payment (Advance)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={downPayment}
-                    onChange={e => setDownPayment(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-bold text-emerald-800"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">Markup (%)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={markupPercent}
-                    onChange={e => setMarkupPercent(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">Duration (Months)</label>
-                  <select
-                    value={durationMonths}
-                    onChange={e => setDurationMonths(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-bold font-sans"
-                  >
-                    <option value={3}>3 Months</option>
-                    <option value={6}>6 Months</option>
-                    <option value={10}>10 Months</option>
-                    <option value={12}>12 Months</option>
-                    <option value={18}>18 Months</option>
-                    <option value={24}>24 Months</option>
-                    <option value={36}>36 Months</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-sans text-slate-500 font-bold uppercase mb-1">Start Date</label>
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={e => setStartDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs font-sans"
-                  />
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-blue-900">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 block">
-                    Monthly Installment (Qist)
-                  </span>
-                  <span className="text-xl font-black font-mono">₨ {monthlyInstallment.toLocaleString()} / Month</span>
-                </div>
-                <div className="text-right text-xs font-mono space-y-0.5">
-                  <p>Financed Principal: ₨ {financedAmount.toLocaleString()}</p>
-                  <p>Markup Profit: ₨ {markupAmount.toLocaleString()} ({markupPercent}%)</p>
-                  <p className="font-bold text-slate-900 font-sans">
-                    Total Installment Price (with Advance): ₨ {totalPayableWithDown.toLocaleString()}
-                  </p>
-                </div>
-              </div>
-
-              <div className="border border-slate-200 rounded-xl p-3.5 space-y-3">
-                <div>
-                  <span className="text-xs font-bold text-slate-800 uppercase tracking-wider block mb-2">
-                    1st Guarantor / Zamin (Optional)
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      placeholder="1st Guarantor Full Name"
-                      value={guarantor1Name}
-                      onChange={e => setGuarantor1Name(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Father Name (Waldiyat)"
-                      value={guarantor1FatherName}
-                      onChange={e => setGuarantor1FatherName(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Phone"
-                      value={guarantor1Phone}
-                      onChange={e => setGuarantor1Phone(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="CNIC"
-                      value={guarantor1Cnic}
-                      onChange={e => setGuarantor1Cnic(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Relation"
-                      value={guarantor1Rel}
-                      onChange={e => setGuarantor1Rel(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Address (Pata)"
-                      value={guarantor1Address}
-                      onChange={e => setGuarantor1Address(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-slate-100">
-                  <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block mb-2">
-                    2nd Guarantor / Zamin (Optional)
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      placeholder="2nd Guarantor Full Name"
-                      value={guarantor2Name}
-                      onChange={e => setGuarantor2Name(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="2nd Guarantor Father Name (Waldiyat)"
-                      value={guarantor2FatherName}
-                      onChange={e => setGuarantor2FatherName(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="2nd Guarantor Phone"
-                      value={guarantor2Phone}
-                      onChange={e => setGuarantor2Phone(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="2nd Guarantor CNIC"
-                      value={guarantor2Cnic}
-                      onChange={e => setGuarantor2Cnic(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Relation"
-                      value={guarantor2Rel}
-                      onChange={e => setGuarantor2Rel(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="2nd Guarantor Address (Pata)"
-                      value={guarantor2Address}
-                      onChange={e => setGuarantor2Address(e.target.value)}
-                      className="rounded-lg border border-slate-200 p-2 text-xs"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowNewModal(false)}
-                  className="flex-1 rounded-xl border border-slate-200 py-2.5 font-medium text-slate-600 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="flex-1 rounded-xl bg-blue-600 py-2.5 font-bold text-white hover:bg-blue-700">
-                  Confirm & Generate Schedule
-                </button>
-              </div>
-            </form>
+            <InstallmentPlanBuilder
+              products={products}
+              customers={customers}
+              defaultMarkupRate={settings.defaultMarkupRate || 20}
+              isOwner={isOwner}
+              initialCustomerId={quickCreatedCustomerId}
+              onOpenQuickCustomer={() => setShowQuickCustomerModal(true)}
+              onCancel={() => setShowNewModal(false)}
+              submitLabel="Save Installment & Generate Schedule"
+              onSubmitPlan={handleCreateAccountFromBuilder}
+            />
           </div>
         </div>
       )}
 
-      {/* Quick Inline Customer Modal inside Installments */}
+      {/* Quick Inline Customer Modal inside Installments (Name & Phone only, optional) */}
       {showQuickCustomerModal && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-900">Quick Register Customer</h3>
+              <h3 className="text-sm font-bold text-slate-900">Quick Customer</h3>
               <button onClick={() => setShowQuickCustomerModal(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handleQuickCreateCustomer} className="space-y-3 text-xs">
+            <form noValidate onSubmit={handleQuickCreateCustomer} className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                <label className="block font-semibold text-slate-700 mb-1">Full Name</label>
                 <input
                   type="text"
-                  required
                   value={qcName}
                   onChange={e => setQcName(e.target.value)}
+                  placeholder="Customer name"
                   className="w-full rounded-xl border border-slate-200 p-2.5"
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Father Name (Waldiyat)</label>
+                <label className="block font-semibold text-slate-700 mb-1">Phone</label>
                 <input
                   type="text"
-                  value={qcFatherName}
-                  onChange={e => setQcFatherName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 p-2.5"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Phone *</label>
-                  <input
-                    type="text"
-                    required
-                    value={qcPhone}
-                    onChange={e => setQcPhone(e.target.value)}
-                    placeholder="03XX-XXXXXXX"
-                    className="w-full rounded-xl border border-slate-200 p-2.5"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">CNIC</label>
-                  <input
-                    type="text"
-                    value={qcCnic}
-                    onChange={e => setQcCnic(e.target.value)}
-                    placeholder="XXXXX-XXXXXXX-X"
-                    className="w-full rounded-xl border border-slate-200 p-2.5"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Area / Sector</label>
-                  <input
-                    type="text"
-                    value={qcSector}
-                    onChange={e => setQcSector(e.target.value)}
-                    placeholder="e.g. Surjani Town"
-                    className="w-full rounded-xl border border-slate-200 p-2.5"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Sub-Area / Block</label>
-                  <input
-                    type="text"
-                    value={qcSubArea}
-                    onChange={e => setQcSubArea(e.target.value)}
-                    placeholder="e.g. 4B, 4A, 4D"
-                    className="w-full rounded-xl border border-slate-200 p-2.5"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Address</label>
-                <input
-                  type="text"
-                  value={qcAddress}
-                  onChange={e => setQcAddress(e.target.value)}
+                  value={qcPhone}
+                  onChange={e => setQcPhone(e.target.value)}
+                  placeholder="03XX-XXXXXXX"
                   className="w-full rounded-xl border border-slate-200 p-2.5"
                 />
               </div>
@@ -1884,6 +1436,48 @@ export const InstallmentsView: React.FC = () => {
                       <p className="text-slate-500">Address: {selectedAccount.guarantor2Address}</p>
                     )}
                   </div>
+                </div>
+              )}
+
+              {selectedAccount.items && selectedAccount.items.length > 0 && (
+                <div className="border border-indigo-200 rounded-xl overflow-hidden text-xs">
+                  <div className="bg-indigo-50/70 px-3 py-2 flex items-center justify-between border-b border-indigo-200">
+                    <span className="font-bold text-indigo-900">
+                      Financed Items ({selectedAccount.items.length})
+                    </span>
+                    {selectedAccount.stockDeducted && (
+                      <span className="text-[10px] font-bold text-emerald-700">Stock Deducted</span>
+                    )}
+                  </div>
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200">
+                      <tr>
+                        <th className="py-1.5 px-3">Item / Serial / Engine #</th>
+                        <th className="py-1.5 px-3 text-center">Qty</th>
+                        <th className="py-1.5 px-3 text-right">Rate</th>
+                        <th className="py-1.5 px-3 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedAccount.items.map((it, idx) => (
+                        <tr key={idx}>
+                          <td className="py-2 px-3">
+                            <p className="font-semibold text-slate-900">{it.productName}</p>
+                            {(it.selectedSerial || it.engineNumber || it.chassisNumber) && (
+                              <p className="text-[10px] font-mono text-slate-500">
+                                {it.selectedSerial ? `SN: ${it.selectedSerial}` : ''}
+                                {it.engineNumber ? ` • Eng: ${it.engineNumber}` : ''}
+                                {it.chassisNumber ? ` • Chs: ${it.chassisNumber}` : ''}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-center font-mono font-bold">{it.quantity}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {it.unitPrice.toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold tabular-nums">₨ {it.total.toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
 

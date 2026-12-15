@@ -117,15 +117,17 @@ export const CustomersView: React.FC = () => {
 
   const handleSaveCustomer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !phone.trim()) return;
+    const suffix = Date.now().toString().slice(-4);
+    const resolvedName = name.trim() || fatherName.trim() || phone.trim() || `Walk-in Customer ${suffix}`;
+    const resolvedPhone = phone.trim() || whatsapp.trim() || '0300-0000000';
 
     const savedCust: Customer = {
       ...(editingCustomer || {}),
-      id: editingCustomer ? editingCustomer.id : `CUST-${Date.now().toString().slice(-4)}`,
-      name: name.trim(),
+      id: editingCustomer ? editingCustomer.id : `CUST-${suffix}`,
+      name: resolvedName,
       fatherName: fatherName.trim(),
-      phone: phone.trim(),
-      whatsapp: whatsapp.trim() || phone.trim(),
+      phone: resolvedPhone,
+      whatsapp: whatsapp.trim() || resolvedPhone,
       cnic: cnic.trim() || '35202-0000000-0',
       address: address.trim(),
       city: city.trim() || 'Lahore',
@@ -418,16 +420,15 @@ export const CustomersView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveCustomer} className="space-y-3.5 text-xs">
+            <form onSubmit={handleSaveCustomer} noValidate className="space-y-3.5 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Full Name *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">Full Name</label>
                   <input
                     type="text"
-                    required
                     value={name}
                     onChange={e => setName(e.target.value)}
-                    placeholder="e.g. Chaudhry Tariq"
+                    placeholder="e.g. Chaudhry Tariq (optional)"
                     className="w-full rounded-xl border border-slate-200 p-2.5 focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -445,13 +446,12 @@ export const CustomersView: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Mobile Phone *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">Mobile Phone</label>
                   <input
                     type="text"
-                    required
                     value={phone}
                     onChange={e => setPhone(e.target.value)}
-                    placeholder="0300-1234567"
+                    placeholder="0300-1234567 (optional)"
                     className="w-full rounded-xl border border-slate-200 p-2.5"
                   />
                 </div>
@@ -469,13 +469,12 @@ export const CustomersView: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">CNIC Number *</label>
+                  <label className="block text-slate-700 font-semibold mb-1">CNIC Number</label>
                   <input
                     type="text"
-                    required
                     value={cnic}
                     onChange={e => setCnic(e.target.value)}
-                    placeholder="35202-1234567-1"
+                    placeholder="35202-1234567-1 (optional)"
                     className="w-full rounded-xl border border-slate-200 p-2.5 font-mono"
                   />
                 </div>
@@ -518,13 +517,12 @@ export const CustomersView: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-700 font-semibold mb-1">Complete Address *</label>
+                <label className="block text-slate-700 font-semibold mb-1">Complete Address</label>
                 <input
                   type="text"
-                  required
                   value={address}
                   onChange={e => setAddress(e.target.value)}
-                  placeholder="Street, House #, Sector / Area"
+                  placeholder="Street, House #, Sector / Area (optional)"
                   className="w-full rounded-xl border border-slate-200 p-2.5"
                 />
               </div>

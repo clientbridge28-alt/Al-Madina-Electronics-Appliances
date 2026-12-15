@@ -2,48 +2,139 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { 
   TrendingUp, TrendingDown, ShoppingBag, CreditCard, 
   Package, AlertTriangle, UserPlus, DollarSign,
-  UserCheck, Clock, PlusCircle, Database,
-  ArrowUpRight, ArrowDownRight, Award, BarChart3, Wallet, Receipt, X, CheckCircle2, AlertCircle
+  UserCheck, Clock, Database,
+  ArrowUpRight, ArrowDownRight, Award, BarChart3, Wallet, Receipt, X, CheckCircle2, AlertCircle,
+  FileText, Search, Eye, Trash2
 } from 'lucide-react';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis,
-  Tooltip, CartesianGrid, Legend
+  Tooltip, CartesianGrid
 } from 'recharts';
 import { 
   getSales, getPurchases, getProducts, getCustomers, 
-  getSuppliers, getInstallmentAccounts, getAttendance, 
-  getVisitors, checkOutVisitor, getActiveUser, getSettings,
+  getInstallmentAccounts, getAttendance, 
+  getVisitors, checkOutVisitor, getActiveUser,
   getChartOfAccounts, recordDailyShopExpense,
+  getFormSubmissions, deleteFormSubmissionRecord, hydrateMonthlyFormsFromStorage,
   subscribeToDatabase
 } from '../../services/storage';
 import { ACCOUNT_IDS } from '../../services/accounting';
+import type { FormSubmissionRecord, FormSubmissionType } from '../../types/erp';
 
 interface DashboardViewProps {
   onNavigate: (module: string) => void;
   onOpenQuickSale: () => void;
+  onOpenFormMode?: (mode: FormSubmissionType) => void;
   onOpenQuickVisitor: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenQuickSale,
+  onOpenFormMode,
   onOpenQuickVisitor
 }) => {
   const [dateFilter, setDateFilter] = useState<'Today' | 'Week' | 'Month' | 'Year'>('Today');
   const [, setDbTick] = useState(0);
-  useEffect(() => subscribeToDatabase(() => setDbTick(t => t + 1)), []);
+  useEffect(() => {
+    void hydrateMonthlyFormsFromStorage();
+    return subscribeToDatabase(() => setDbTick(t => t + 1));
+  }, []);
+
+  const openForm = (mode: FormSubmissionType) => {
+    if (onOpenFormMode) {
+      onOpenFormMode(mode);
+    } else {
+      onOpenQuickSale();
+    }
+  };
 
   const sales = getSales();
   const purchases = getPurchases();
   const products = getProducts();
   const customers = getCustomers();
-  const suppliers = getSuppliers();
   const installments = getInstallmentAccounts();
   const attendance = getAttendance();
   const visitors = getVisitors();
   const accounts = getChartOfAccounts();
-  const settings = getSettings();
   const currentUser = getActiveUser();
+  const allMonthlyForms = getFormSubmissions('all');
+
+  const currentMonthKey = new Date().toISOString().slice(0, 7);
+  const [selectedFormMonth, setSelectedFormMonth] = useState<string>(currentMonthKey);
+  const [formTypeFilter, setFormTypeFilter] = useState<'All' | FormSubmissionType>('All');
+  const [formStatusFilter, setFormStatusFilter] = useState<'All' | 'Complete' | 'Partial'>('All');
+  const [formSearch, setFormSearch] = useState('');
+  const [inspectingForm, setInspectingForm] = useState<FormSubmissionRecord | null>(null);
+
+  const availableFormMonths = useMemo(() => {
+    const set = new Set<string>([currentMonthKey]);
+    allMonthlyForms.forEach(f => {
+      const mk = f.monthKey || (f.date ? f.date.slice(0, 7) : '');
+      if (mk) set.add(mk);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [allMonthlyForms, currentMonthKey]);
+
+  const monthScopedForms = useMemo(() => {
+    if (selectedFormMonth === 'all') return allMonthlyForms;
+    return allMonthlyForms.filter(
+      f => (f.monthKey || (f.date ? f.date.slice(0, 7) : '')) === selectedFormMonth
+    );
+  }, [allMonthlyForms, selectedFormMonth]);
+
+  const formSummaryStats = useMemo(() => {
+    let completeCount = 0;
+    let partialCount = 0;
+    let saleCount = 0;
+    let saleTotal = 0;
+    let wholesaleCount = 0;
+    let wholesaleTotal = 0;
+    let installmentCount = 0;
+    let installmentTotal = 0;
+
+    for (const f of monthScopedForms) {
+      if (f.completionStatus === 'Complete') completeCount += 1;
+      else partialCount += 1;
+      if (f.formType === 'Sale Invoice') {
+        saleCount += 1;
+        saleTotal += f.totalAmount || 0;
+      } else if (f.formType === 'Wholesale') {
+        wholesaleCount += 1;
+        wholesaleTotal += f.totalAmount || 0;
+      } else if (f.formType === 'Installment') {
+        installmentCount += 1;
+        installmentTotal += f.totalAmount || 0;
+      }
+    }
+
+    return {
+      totalForms: monthScopedForms.length,
+      completeCount,
+      partialCount,
+      saleCount,
+      saleTotal,
+      wholesaleCount,
+      wholesaleTotal,
+      installmentCount,
+      installmentTotal,
+    };
+  }, [monthScopedForms]);
+
+  const filteredMonthlyForms = useMemo(() => {
+    const q = formSearch.trim().toLowerCase();
+    return monthScopedForms.filter(f => {
+      if (formTypeFilter !== 'All' && f.formType !== formTypeFilter) return false;
+      if (formStatusFilter !== 'All' && f.completionStatus !== formStatusFilter) return false;
+      if (!q) return true;
+      return (
+        f.refNumber.toLowerCase().includes(q) ||
+        f.customerName.toLowerCase().includes(q) ||
+        (f.customerPhone || '').toLowerCase().includes(q) ||
+        f.productSummary.toLowerCase().includes(q)
+      );
+    });
+  }, [monthScopedForms, formTypeFilter, formStatusFilter, formSearch]);
 
   // Live Cash in Hand (ACC-101) & Daily Shop Expenses (ACC-506)
   const cashInHandAccount = accounts.find(a => a.id === 'ACC-101');
@@ -217,16 +308,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Welcome Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl bg-white p-5 border border-slate-200 shadow-2xs">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-black text-slate-900 tracking-tight">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 rounded-2xl bg-white p-5 border border-slate-200 shadow-2xs">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
               Welcome back, {currentUser.name}! 👋
             </h2>
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 whitespace-nowrap">
               {currentUser.role}
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200 whitespace-nowrap">
               Production Database
             </span>
           </div>
@@ -236,7 +327,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Date Filter Tabs */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold text-slate-600">
             {(['Today', 'Week', 'Month', 'Year'] as const).map(tab => (
               <button
@@ -265,11 +356,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
 
           <button
-            onClick={onOpenQuickSale}
+            onClick={() => openForm('Sale Invoice')}
             className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition active:scale-98 whitespace-nowrap shrink-0"
           >
             <ShoppingBag className="h-4 w-4" />
-            <span>POS Sale</span>
+            <span>+ Sale Invoice</span>
+          </button>
+
+          <button
+            onClick={() => openForm('Wholesale')}
+            className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-3 py-2 text-xs font-bold text-indigo-800 transition whitespace-nowrap shrink-0"
+          >
+            <span>+ Wholesale</span>
+          </button>
+
+          <button
+            onClick={() => openForm('Installment')}
+            className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3 py-2 text-xs font-bold text-emerald-800 transition whitespace-nowrap shrink-0"
+          >
+            <span>+ Installment</span>
           </button>
         </div>
       </div>
@@ -286,32 +391,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* Empty Database Production Banner (Required by Part 2) */}
-      {isEmptyDatabase && (
-        <div className="p-6 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 text-blue-950 shadow-2xs">
+      {/* Empty Database Banner */}
+      {isEmptyDatabase && allMonthlyForms.length === 0 && (
+        <div className="p-5 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 text-blue-950 shadow-2xs">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <Database className="h-5 w-5 text-blue-600 shrink-0" />
                 <h3 className="text-sm font-black text-slate-900">
-                  No business data available yet. Create your first transaction.
+                  Ready for Sale Invoice, Wholesale &amp; Installment Forms
                 </h3>
               </div>
               <p className="text-xs text-slate-600">
-                This showroom database is in clean production mode. Begin by adding inventory items, registering customers, or issuing your first sales invoice.
+                All submitted forms (including incomplete/partial entries) stay saved for the full month and appear right here on your Dashboard.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
-                onClick={onOpenQuickSale}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition"
-              >
-                <PlusCircle className="h-4 w-4" />
-                <span>Create Sale</span>
-              </button>
-              <button
                 onClick={() => onNavigate('inventory')}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs transition"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs transition whitespace-nowrap"
               >
                 <Package className="h-4 w-4" />
                 <span>Add Product</span>
@@ -407,7 +505,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Card 4: Customer Receivables */}
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Receivables & Recovery</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Receivables</span>
             <div className="p-2 rounded-xl bg-purple-50 text-purple-600">
               <CreditCard className="h-4 w-4" />
             </div>
@@ -420,6 +518,211 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>{overdueAccounts.length} Overdue Installments</span>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Full-Month Form Submissions Tracker (Sale Invoice, Wholesale, Installment — Complete & Partial) */}
+      <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <FileText className="h-4 w-4 text-blue-600 shrink-0" />
+              <h3 className="text-sm font-black text-slate-900 tracking-tight">
+                Monthly Submitted Forms (Full Month Data)
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Saved Sale Invoices, Wholesale, and Installment forms — both Complete and Partial entries stay visible all month.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={selectedFormMonth}
+              onChange={e => setSelectedFormMonth(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-800"
+            >
+              {availableFormMonths.map(mk => (
+                <option key={mk} value={mk}>
+                  Month: {mk}
+                </option>
+              ))}
+              <option value="all">All Months</option>
+            </select>
+
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={formSearch}
+                onChange={e => setFormSearch(e.target.value)}
+                placeholder="Search customer, ref #, item..."
+                className="rounded-xl border border-slate-200 pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-blue-600"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* 4 Monthly Summary KPIs */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 border-b border-slate-100 bg-slate-50/60">
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Forms This Period</span>
+            <p className="text-2xl font-black text-slate-900 font-mono tabular-nums mt-1">
+              {formSummaryStats.totalForms}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+              {formSummaryStats.completeCount} Complete · {formSummaryStats.partialCount} Partial
+            </p>
+          </div>
+
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Sale Invoices</span>
+            <p className="text-2xl font-black text-blue-700 font-mono tabular-nums mt-1">
+              {formSummaryStats.saleCount}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-0.5 font-mono tabular-nums">
+              ₨ {formSummaryStats.saleTotal.toLocaleString()}
+            </p>
+          </div>
+
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Wholesale</span>
+            <p className="text-2xl font-black text-indigo-700 font-mono tabular-nums mt-1">
+              {formSummaryStats.wholesaleCount}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-0.5 font-mono tabular-nums">
+              ₨ {formSummaryStats.wholesaleTotal.toLocaleString()}
+            </p>
+          </div>
+
+          <div className="p-4">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Installments</span>
+            <p className="text-2xl font-black text-emerald-700 font-mono tabular-nums mt-1">
+              {formSummaryStats.installmentCount}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-0.5 font-mono tabular-nums">
+              ₨ {formSummaryStats.installmentTotal.toLocaleString()}
+            </p>
+          </div>
+        </div>
+
+        {/* Filters Strip */}
+        <div className="px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['All', 'Sale Invoice', 'Wholesale', 'Installment'] as const).map(t => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setFormTypeFilter(t)}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition whitespace-nowrap ${
+                  formTypeFilter === t
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {(['All', 'Complete', 'Partial'] as const).map(st => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setFormStatusFilter(st)}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition whitespace-nowrap ${
+                  formStatusFilter === st
+                    ? st === 'Partial'
+                      ? 'bg-amber-600 text-white'
+                      : st === 'Complete'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-blue-600 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Saved Forms Table */}
+        <div className="overflow-x-auto max-h-96 overflow-y-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200 sticky top-0">
+              <tr>
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4">Form Type</th>
+                <th className="py-3 px-4">Ref #</th>
+                <th className="py-3 px-4">Customer &amp; Phone</th>
+                <th className="py-3 px-4">Items / Product</th>
+                <th className="py-3 px-4 text-right">Total / Paid</th>
+                <th className="py-3 px-4">Completion</th>
+                <th className="py-3 px-4 text-right">Details</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredMonthlyForms.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-8 px-4 text-center text-slate-500">
+                    No forms saved for this filter yet. Fill a Sale Invoice, Wholesale, or Installment form (even partially) to track it here all month.
+                  </td>
+                </tr>
+              ) : (
+                filteredMonthlyForms.map(form => (
+                  <tr key={form.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                      {form.date}
+                    </td>
+                    <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
+                      {form.formType}
+                    </td>
+                    <td className="py-3 px-4 font-mono font-semibold text-blue-700 whitespace-nowrap">
+                      {form.refNumber}
+                    </td>
+                    <td className="py-3 px-4">
+                      <p className="font-semibold text-slate-900">{form.customerName}</p>
+                      <p className="text-[11px] text-slate-500">{form.customerPhone || 'No phone'}</p>
+                    </td>
+                    <td className="py-3 px-4 max-w-xs truncate text-slate-700" title={form.productSummary}>
+                      {form.productSummary}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                      <p className="font-bold text-slate-900">₨ {form.totalAmount.toLocaleString()}</p>
+                      <p className="text-[11px] text-slate-500">
+                        Paid ₨ {form.paidAmount.toLocaleString()} · Bal ₨ {form.balanceAmount.toLocaleString()}
+                      </p>
+                    </td>
+                    <td className="py-3 px-4">
+                      {form.completionStatus === 'Complete' ? (
+                        <span className="font-bold text-emerald-700">Complete</span>
+                      ) : (
+                        <div>
+                          <span className="font-bold text-amber-700">Partial</span>
+                          {form.missingFields.length > 0 && (
+                            <p className="text-[11px] text-slate-500 max-w-44 truncate" title={form.missingFields.join(', ')}>
+                              Missing: {form.missingFields.join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setInspectingForm(form)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-[11px]"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Inspect</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -753,7 +1056,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() => onNavigate('installments')}
               className="text-[11px] font-semibold text-blue-600 hover:underline"
             >
-              Recovery Desk →
+              Installments →
             </button>
           </div>
 
@@ -874,6 +1177,96 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Form Submission Inspector Modal */}
+      {inspectingForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  {inspectingForm.formType} · #{inspectingForm.refNumber}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Saved {inspectingForm.date} · {inspectingForm.completionStatus}
+                </p>
+              </div>
+              <button onClick={() => setInspectingForm(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Customer</span>
+                <span className="font-bold text-slate-900">{inspectingForm.customerName}</span>
+                {inspectingForm.customerPhone && (
+                  <span className="block text-slate-500">{inspectingForm.customerPhone}</span>
+                )}
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Payment Method</span>
+                <span className="font-bold text-slate-900">{inspectingForm.paymentMethod || 'Cash'}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Items / Product</span>
+                <span className="font-semibold text-slate-800">{inspectingForm.productSummary}</span>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Amount</span>
+                <span className="font-mono font-bold text-slate-900 tabular-nums">
+                  ₨ {inspectingForm.totalAmount.toLocaleString()}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Paid / Balance</span>
+                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                  ₨ {inspectingForm.paidAmount.toLocaleString()}
+                </span>
+                <span className="text-slate-400"> / </span>
+                <span className="font-mono font-bold text-rose-700 tabular-nums">
+                  ₨ {inspectingForm.balanceAmount.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            {inspectingForm.missingFields.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                <p className="font-bold">Incomplete Form — Missing Fields:</p>
+                <p className="mt-0.5">{inspectingForm.missingFields.join(', ')}</p>
+              </div>
+            )}
+
+            {inspectingForm.notes && (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                <span className="font-bold text-slate-900">Notes: </span>
+                {inspectingForm.notes}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  deleteFormSubmissionRecord(inspectingForm.id);
+                  setInspectingForm(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete Entry</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectingForm(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

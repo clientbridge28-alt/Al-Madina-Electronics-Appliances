@@ -730,6 +730,37 @@
         "timestamp": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "orgId", "uid", "email", "userName", "role", "eventType", "authMethod", "ipAddress", "status", "details", "timestamp"]
+    },
+    "FormSubmission": {
+      "title": "FormSubmission",
+      "description": "Full-month persisted Sale Invoice, Wholesale, or Installment form submission (complete or partial).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "maxLength": 64 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "formType": { "type": "string", "enum": ["Sale Invoice", "Wholesale", "Installment"] },
+        "refNumber": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 32 },
+        "monthKey": { "type": "string", "maxLength": 16 },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "completionStatus": { "type": "string", "enum": ["Complete", "Partial"] },
+        "missingFields": { "type": "array", "items": { "type": "string" } },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "productSummary": { "type": "string", "maxLength": 400 },
+        "itemCount": { "type": "integer" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "balanceAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "linkedRecordId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "rawPayload": { "type": "object" }
+      },
+      "required": ["id", "orgId", "createdByUid", "formType", "refNumber", "date", "monthKey", "submittedAt", "completionStatus", "missingFields", "customerName", "productSummary", "itemCount", "totalAmount", "paidAmount", "balanceAmount", "createdBy"]
     }
   },
   "firestore": {
@@ -856,6 +887,10 @@
     "/installmentCommitments/{commitmentId}": {
       "schema": { "$ref": "#/entities/InstallmentCommitment" },
       "description": "Installment recovery promise/commitment tracking."
+    },
+    "/formSubmissions/{formId}": {
+      "schema": { "$ref": "#/entities/FormSubmission" },
+      "description": "Full-month persisted Sale Invoice, Wholesale, and Installment form submissions (including partial forms)."
     }
   }
 }

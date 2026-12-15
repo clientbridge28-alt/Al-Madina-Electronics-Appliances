@@ -341,11 +341,12 @@ export function buildPurchaseReturnVoucher(ret: PurchaseReturn, createdBy: strin
 }
 
 export function buildInstallmentCreationVoucher(account: InstallmentAccount, createdBy: string, uid: string): Omit<Voucher, 'id'> & { id: string; sourceRef: string; createdByUid: string } {
-  const down = roundMoney(account.downPayment);
-  const financed = roundMoney(account.totalFinancedPayable);
-  const cashPrice = roundMoney(account.cashPrice);
-  const markup = roundMoney(account.markupAmount);
-  const totalWithDown = roundMoney(account.totalPayableWithDown);
+  const down = roundMoney(Math.max(0, account.downPayment || 0));
+  const financed = roundMoney(Math.max(0, account.totalFinancedPayable || 0));
+  const totalWithDown = roundMoney(down + financed);
+  const rawCashPrice = roundMoney(Math.max(0, account.cashPrice || 0));
+  const principalCredit = rawCashPrice > 0 ? roundMoney(Math.min(rawCashPrice, totalWithDown)) : totalWithDown;
+  const effectiveMarkup = roundMoney(Math.max(0, totalWithDown - principalCredit));
 
   const entries: VoucherEntry[] = [];
   if (down > 0) {
@@ -366,23 +367,52 @@ export function buildInstallmentCreationVoucher(account: InstallmentAccount, cre
       narration: `Installment receivable for ${account.accountNumber}`,
     });
   }
-  if (cashPrice > 0) {
+  if (principalCredit > 0) {
     entries.push({
       accountId: ACCOUNT_IDS.SALES_REVENUE,
       accountName: 'Sales Revenue - Electronics Cash & Credit',
       debit: 0,
-      credit: cashPrice,
+      credit: principalCredit,
       narration: `Appliance principal revenue for ${account.accountNumber}`,
     });
   }
-  if (markup > 0) {
+  if (effectiveMarkup > 0) {
     entries.push({
       accountId: ACCOUNT_IDS.MARKUP_INCOME,
       accountName: 'Installment Markup Income',
       debit: 0,
-      credit: markup,
+      credit: effectiveMarkup,
       narration: `Markup income on ${account.accountNumber}`,
     });
+  }
+
+  if (account.stockDeducted && account.items && account.items.length > 0) {
+    const cogs = roundMoney(
+      account.items.reduce((sum, item) => sum + roundMoney((item.costPrice || 0) * Math.max(0, item.quantity || 0)), 0)
+    );
+    if (cogs > 0) {
+      entries.push({
+        accountId: ACCOUNT_IDS.COGS,
+        accountName: 'Cost of Goods Sold (COGS)',
+        debit: cogs,
+        credit: 0,
+        narration: `COGS for Installment #${account.accountNumber}`,
+      });
+      entries.push({
+        accountId: ACCOUNT_IDS.INVENTORY,
+        accountName: 'Finished Electronics Merchandise Inventory',
+        debit: 0,
+        credit: cogs,
+        narration: `Inventory out for Installment #${account.accountNumber}`,
+      });
+    }
+  }
+
+  if (entries.length < 2) {
+    entries.push(
+      { accountId: ACCOUNT_IDS.INSTALLMENT_RECEIVABLE, accountName: 'Installment Receivables Portfolio', debit: 0, credit: 0 },
+      { accountId: ACCOUNT_IDS.SALES_REVENUE, accountName: 'Sales Revenue - Electronics Cash & Credit', debit: 0, credit: 0 }
+    );
   }
 
   return {

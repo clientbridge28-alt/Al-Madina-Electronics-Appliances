@@ -16,8 +16,13 @@ import {
 } from '../../services/storage';
 import { AccountHead, Voucher, VoucherEntry } from '../../types/erp';
 import { Badge } from '../common/Badge';
+import { LedgersView } from '../ledgers/LedgersView';
 
-export const AccountingView: React.FC = () => {
+interface AccountingViewProps {
+  initialTab?: 'Vouchers' | 'COA' | 'Ledgers';
+}
+
+export const AccountingView: React.FC<AccountingViewProps> = ({ initialTab = 'Vouchers' }) => {
   const [accounts, setAccounts] = useState<AccountHead[]>(getChartOfAccounts());
   const [vouchers, setVouchers] = useState<Voucher[]>(getVouchers());
   const [customers, setCustomers] = useState(getCustomers());
@@ -34,7 +39,10 @@ export const AccountingView: React.FC = () => {
     });
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'Vouchers' | 'COA'>('Vouchers');
+  const [activeTab, setActiveTab] = useState<'Vouchers' | 'COA' | 'Ledgers'>(initialTab);
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [voucherTypeFilter, setVoucherTypeFilter] = useState<string>('All');
   const [cashOnlyFilter, setCashOnlyFilter] = useState(false);
@@ -468,6 +476,16 @@ export const AccountingView: React.FC = () => {
           >
             Chart of Accounts ({accounts.length})
           </button>
+          <button
+            onClick={() => setActiveTab('Ledgers')}
+            className={`px-4 py-1.5 rounded-xl transition whitespace-nowrap shrink-0 ${
+              activeTab === 'Ledgers'
+                ? 'bg-blue-600 text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            Ledgers & Trial Balance
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -575,6 +593,8 @@ export const AccountingView: React.FC = () => {
             </table>
           </div>
         </div>
+      ) : activeTab === 'Ledgers' ? (
+        <LedgersView />
       ) : (
         /* Chart of Accounts Tree */
         <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
