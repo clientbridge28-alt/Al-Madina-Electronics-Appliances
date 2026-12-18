@@ -144,7 +144,7 @@ import {
   parseOracleDumpContent,
 } from '../services/oracleDumpMigration';
 import { buildInstallmentSchedule } from '../components/installments/InstallmentPlanBuilder';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   buildOpenFullAccessOwnerProfile,
@@ -4025,12 +4025,16 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     clearToProductionEmpty();
     memoryStorage.clear();
 
-    // 1. Parse raw binary concatenated Dec 18 Paste files directly
-    const rawPasteBuf = Buffer.concat([
-      readFileSync(resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_17PM_7c0c3b83')),
-      readFileSync(resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_18PM_d2c0edc4')),
-      readFileSync(resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_19PM_d4825e7c')),
-    ]);
+    // 1. Parse raw binary concatenated Dec 18 Paste files when present locally (git-ignored in CI),
+    //    or fall back to the bundled PROVIDED_DWR_COMPLETE_DUMP binary payload in GitHub Actions CI.
+    const dec18PastePaths = [
+      resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_17PM_7c0c3b83'),
+      resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_18PM_d2c0edc4'),
+      resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_19PM_d4825e7c'),
+    ];
+    const rawPasteBuf = dec18PastePaths.every(p => existsSync(p))
+      ? Buffer.concat(dec18PastePaths.map(p => readFileSync(p)))
+      : Buffer.from(PROVIDED_DWR_COMPLETE_DUMP, 'utf8');
     const parsedRaw = parseOracleDumpContent(rawPasteBuf);
     expect(parsedRaw.activities).toHaveLength(89);
     expect(parsedRaw.auditTables).toHaveLength(102);
