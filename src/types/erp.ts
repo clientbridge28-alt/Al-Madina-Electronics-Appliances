@@ -686,3 +686,154 @@ export interface FormSubmissionRecord {
   rawPayload?: Record<string, any>;
 }
 
+export type DashboardActivityCategory =
+  | 'Sales & Wholesale'
+  | 'Purchases & Vendors'
+  | 'Installments & Recovery'
+  | 'Cash & Expenses'
+  | 'Catalog & Stock'
+  | 'System & Other';
+
+export interface DashboardActivityItem {
+  id: string;
+  date: string; // YYYY-MM-DD
+  timestamp: string; // sortable YYYY-MM-DD HH:mm:ss or ISO
+  monthKey: string; // YYYY-MM
+  category: DashboardActivityCategory;
+  badgeLabel: string;
+  targetModule: string;
+  refNumber: string;
+  title: string;
+  partyOrItem: string;
+  details: string;
+  amount: number;
+  direction: 'in' | 'out' | 'neutral';
+  actor: string;
+}
+
+export interface MonthlyDashboardDigest {
+  monthKey: string;
+  summary: {
+    cashSalesCount: number;
+    cashSalesTotal: number;
+    cashSalesPaid: number;
+    wholesaleCount: number;
+    wholesaleTotal: number;
+    wholesalePaid: number;
+    wholesaleCredit: number;
+    salesReturnsCount: number;
+    salesReturnsTotal: number;
+    purchasesCount: number;
+    purchasesTotal: number;
+    purchasesPaid: number;
+    purchasesCredit: number;
+    purchaseReturnsCount: number;
+    purchaseReturnsTotal: number;
+    installmentsCreatedCount: number;
+    installmentsTotalValue: number;
+    installmentsDownPayment: number;
+    installmentRecoveryCount: number;
+    installmentRecoveryTotal: number;
+    khataWasooliCount: number;
+    khataWasooliTotal: number;
+    vendorPaymentsCount: number;
+    vendorPaymentsTotal: number;
+    dailyExpensesCount: number;
+    dailyExpensesTotal: number;
+    catalogChangesCount: number;
+    stockMovementsCount: number;
+    formsCount: number;
+    partialFormsCount: number;
+    completeFormsCount: number;
+    totalEventsCount: number;
+  };
+  activities: DashboardActivityItem[];
+}
+
+export interface DailyDashboardTrendPoint {
+  date: string; // YYYY-MM-DD
+  dayLabel: string; // e.g. Dec 16
+  shortDay: string; // e.g. 16
+  dailySales: number;
+  cashSales: number;
+  wholesaleSales: number;
+  installmentCollections: number;
+  installmentQist: number;
+  installmentDownPayments: number;
+  salesCount: number;
+  collectionsCount: number;
+}
+
+export interface InstallmentAgingBucketItem {
+  accountId: string;
+  accountNumber: string;
+  customerName: string;
+  customerPhone: string;
+  productName: string;
+  installmentNumber: number;
+  dueDate: string;
+  amount: number;
+  bucket: 'overdue' | 'dueToday' | 'upcoming';
+  daysDelta: number; // positive = days overdue or days until due
+}
+
+export interface InstallmentAgingBreakdown {
+  asOfDate: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM or 'all'
+  activeAccountsCount: number;
+  overdue: {
+    count: number;
+    accountsCount: number;
+    amount: number;
+    items: InstallmentAgingBucketItem[];
+  };
+  dueToday: {
+    count: number;
+    accountsCount: number;
+    amount: number;
+    items: InstallmentAgingBucketItem[];
+  };
+  upcoming: {
+    count: number;
+    accountsCount: number;
+    amount: number;
+    items: InstallmentAgingBucketItem[];
+  };
+  collectedThisMonth: number;
+  collectedThisMonthCount: number;
+  totalScheduledPending: number;
+  allItems: InstallmentAgingBucketItem[];
+}
+
+export interface MonthlyCycleSummaryReport {
+  mode: 'rolling30' | 'month' | 'all';
+  monthKey: string;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  salesCount: number;
+  cashSalesTotal: number;
+  wholesaleSalesTotal: number;
+  grossSalesTotal: number;
+  salesReturnsTotal: number;
+  netSalesTotal: number;
+  paidOnSalesTotal: number;
+  cogsTotal: number;
+  grossProfit: number;
+  purchasesCount: number;
+  purchasesTotal: number;
+  purchaseReturnsTotal: number;
+  netPurchasesTotal: number;
+  dailyExpensesCount: number;
+  dailyExpensesTotal: number;
+  otherExpensesTotal: number;
+  operatingExpensesTotal: number;
+  totalExpenses: number; // COGS + operatingExpensesTotal
+  netProfit: number; // grossProfit - operatingExpensesTotal
+  netMarginPct: number;
+  recoveriesIn: number;
+  vendorPaymentsOut: number;
+  collectionRatePct: number;
+}
+
+

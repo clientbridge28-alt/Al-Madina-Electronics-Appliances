@@ -35,6 +35,8 @@ import {
 } from '../services/accounting';
 import {
   buildBackupWorkbook,
+  buildDwrMigrationWorkbook,
+  buildMonthlySummaryWorkbook,
   computeCanonicalSnapshotChecksum,
   computeSha256Hex,
   parseBackupWorkbookBuffer,
@@ -84,6 +86,7 @@ import {
   getCashFlowStatement,
   getChartOfAccounts,
   getCustomerById,
+  getCustomers,
   getCustomerLedgerEntries,
   getDatabaseSnapshot,
   getEmployees,
@@ -124,6 +127,12 @@ import {
   saveSupplier,
   saveTask,
   saveWarehouse,
+  getAvailableDashboardMonths,
+  getCurrentCalendarMonthKey,
+  getDailyDashboardTrend,
+  getInstallmentAgingBreakdown,
+  getMonthlyCycleSummaryReport,
+  getMonthlyDashboardDigest,
   setActiveUser,
   setCloudSessionUser,
   updateCloudSessionUser,
@@ -131,6 +140,7 @@ import {
 } from '../services/storage';
 import {
   PROVIDED_DWR_BACKUP_DUMP,
+  PROVIDED_DWR_COMPLETE_DUMP,
   parseOracleDumpContent,
 } from '../services/oracleDumpMigration';
 import { buildInstallmentSchedule } from '../components/installments/InstallmentPlanBuilder';
@@ -3714,6 +3724,545 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(audit.customerLedgers.matchedCount).toBe(2);
     expect(audit.accounting.trialBalanceMatched).toBe(true);
     expect(audit.accounting.trialBalanceDebits).toBe(audit.accounting.trialBalanceCredits);
+    expect(memoryStorage.size).toBe(0);
+  });
+
+  it('42. Full-month dashboard captures all software activity with 1-month isolation and 30-day sales/installment trend data', () => {
+    clearToProductionEmpty();
+    memoryStorage.clear();
+
+    // 1. Seed a catalog item, supplier, and customer
+    saveProduct({
+      id: 'PROD-DASH-AC',
+      name: 'Gree Inverter 1.5 Ton',
+      category: 'Air Conditioners',
+      brand: 'Gree',
+      modelNumber: 'GS-18PITH',
+      sku: 'GREE-18',
+      barcode: '88800018',
+      unit: 'Piece',
+      purchasePrice: 0,
+      retailPrice: 0,
+      minSalePrice: 0,
+      stockQuantity: 0,
+      minStockLevel: 2,
+      warrantyMonths: 12,
+      hasSerialTracking: false,
+    });
+
+    const supp = {
+      id: 'SUP-DASH-1',
+      companyName: 'Gree Pakistan Depot',
+      contactPerson: 'Sajid',
+      phone: '0300-5551122',
+      address: 'Hall Road, Lahore',
+      city: 'Lahore',
+      openingBalance: 0,
+      currentBalance: 0,
+      paymentTerms: 'Credit',
+      createdAt: '2026-12-01',
+    };
+    saveSupplier(supp);
+
+    const cust = {
+      id: 'CUST-DASH-1',
+      name: 'Zain Electronics',
+      phone: '0321-4445566',
+      cnic: '35202-7778889-1',
+      address: 'Hall Road, Lahore',
+      city: 'Lahore',
+      openingBalance: 0,
+      currentBalance: 0,
+      creditLimit: 2000000,
+      customerType: 'Wholesale' as const,
+      createdAt: '2026-12-01',
+    };
+    saveCustomer(cust);
+
+    // 2. Previous month (2026-11) Cash Sale must stay archived separately from 2026-12
+    createPurchaseInvoice({
+      invoiceNumber: 'PUR-NOV-1',
+      supplierId: supp.id,
+      supplierName: supp.companyName,
+      date: '2026-11-20',
+      items: [
+        {
+          productId: 'PROD-DASH-AC',
+          productName: 'Gree Inverter 1.5 Ton',
+          brand: 'Gree',
+          modelNumber: 'GS-18PITH',
+          quantity: 10,
+          purchasePrice: 120000,
+          total: 1200000,
+        },
+      ],
+      subTotal: 1200000,
+      discount: 0,
+      tax: 0,
+      freightCharges: 0,
+      grandTotal: 1200000,
+      paidAmount: 0,
+      remainingBalance: 1200000,
+      paymentMethod: 'Credit',
+      status: 'Received',
+    });
+
+    createSalesInvoice({
+      invoiceNumber: 'INV-NOV-1',
+      customerId: 'CUST-WALKIN',
+      customerName: 'Nov Cash Buyer',
+      customerPhone: '0300-1111111',
+      saleType: 'Cash',
+      date: '2026-11-25',
+      items: [
+        {
+          productId: 'PROD-DASH-AC',
+          productName: 'Gree Inverter 1.5 Ton',
+          brand: 'Gree',
+          modelNumber: 'GS-18PITH',
+          quantity: 1,
+          unitPrice: 145000,
+          costPrice: 120000,
+          discount: 0,
+          total: 145000,
+        },
+      ],
+      subTotal: 145000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 145000,
+      paidAmount: 145000,
+      changeAmount: 0,
+      remainingBalance: 0,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    // 3. Current month (2026-12) full operational cycle across all modules
+    createSalesInvoice({
+      invoiceNumber: 'INV-DEC-CASH',
+      customerId: 'CUST-WALKIN',
+      customerName: 'Walk-in Dec Buyer',
+      customerPhone: '0300-2222222',
+      saleType: 'Cash',
+      date: '2026-12-10',
+      items: [
+        {
+          productId: 'PROD-DASH-AC',
+          productName: 'Gree Inverter 1.5 Ton',
+          brand: 'Gree',
+          modelNumber: 'GS-18PITH',
+          quantity: 1,
+          unitPrice: 150000,
+          costPrice: 120000,
+          discount: 0,
+          total: 150000,
+        },
+      ],
+      subTotal: 150000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 150000,
+      paidAmount: 150000,
+      changeAmount: 0,
+      remainingBalance: 0,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    createSalesInvoice({
+      invoiceNumber: 'INV-DEC-WHL',
+      customerId: cust.id,
+      customerName: cust.name,
+      customerPhone: cust.phone,
+      saleType: 'Wholesale',
+      date: '2026-12-12',
+      items: [
+        {
+          productId: 'PROD-DASH-AC',
+          productName: 'Gree Inverter 1.5 Ton',
+          brand: 'Gree',
+          modelNumber: 'GS-18PITH',
+          quantity: 2,
+          unitPrice: 140000,
+          costPrice: 120000,
+          discount: 0,
+          total: 280000,
+        },
+      ],
+      subTotal: 280000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 280000,
+      paidAmount: 80000,
+      changeAmount: 0,
+      remainingBalance: 200000,
+      paymentMethod: 'Cash',
+      salesPerson: 'Owner',
+    });
+
+    recordCustomerKhataPayment({
+      customerId: cust.id,
+      amount: 50000,
+      paymentMethod: 'Cash',
+      date: '2026-12-14',
+      notes: 'Dec Khata Wasooli',
+    });
+
+    createVoucher({
+      voucherNumber: 'PV-DEC-SUP',
+      voucherType: 'Payment Voucher',
+      date: '2026-12-14',
+      partyType: 'Supplier',
+      partyId: supp.id,
+      partyName: supp.companyName,
+      amount: 300000,
+      paymentMethod: 'Bank',
+      narration: 'Dec supplier partial payment',
+      entries: [
+        { accountId: 'ACC-201', accountName: 'Accounts Payable', debit: 300000, credit: 0 },
+        { accountId: 'ACC-102', accountName: 'Meezan Bank', debit: 0, credit: 300000 },
+      ],
+    });
+
+    recordDailyShopExpense({
+      amount: 1200,
+      paymentMethod: 'Cash',
+      date: '2026-12-15',
+      description: 'Chai & showroom cleaning',
+    });
+
+    const builtPlan = buildInstallmentSchedule(150000, 130000, 20000, 10, '2026-12-15');
+    const instAcc = createInstallmentAccount(
+      {
+        accountNumber: 'INST-DEC-1',
+        salesInvoiceNo: 'INV-INST-DEC-1',
+        customerId: cust.id,
+        customerName: cust.name,
+        customerPhone: cust.phone,
+        customerCnic: cust.cnic,
+        customerAddress: cust.address,
+        productId: 'PROD-DASH-AC',
+        productName: 'Gree Inverter 1.5 Ton',
+        productModel: 'GS-18PITH',
+        cashPrice: 170000,
+        installmentPrice: 190000,
+        downPayment: 40000,
+        financedAmount: 130000,
+        markupPercentage: 15.4,
+        markupAmount: 20000,
+        totalFinancedPayable: 150000,
+        totalPayableWithDown: 190000,
+        durationMonths: 10,
+        monthlyInstallment: builtPlan.monthlyInstallment,
+        startDate: '2026-12-15',
+        firstDueDate: builtPlan.firstDueDate,
+        recoveryOfficerId: 'EMP-04',
+        recoveryOfficerName: 'Shahid',
+        schedule: builtPlan.schedule,
+      },
+      { deductStock: true }
+    );
+    receiveInstallmentPayment(instAcc.id, 15000, 'Cash', '1st Qist collected');
+
+    // Verify December digest aggregates everything cleanly & excludes November sales/purchases
+    const decDigest = getMonthlyDashboardDigest('2026-12');
+    expect(decDigest.summary.cashSalesCount).toBe(1);
+    expect(decDigest.summary.cashSalesTotal).toBe(150000);
+    expect(decDigest.summary.wholesaleCount).toBe(1);
+    expect(decDigest.summary.wholesaleTotal).toBe(280000);
+    expect(decDigest.summary.purchasesCount).toBe(0);
+    expect(decDigest.summary.khataWasooliTotal).toBe(50000);
+    expect(decDigest.summary.vendorPaymentsTotal).toBe(300000);
+    expect(decDigest.summary.dailyExpensesTotal).toBe(1200);
+    expect(decDigest.summary.installmentsCreatedCount).toBe(1);
+    expect(decDigest.summary.installmentsDownPayment).toBe(40000);
+    expect(decDigest.summary.installmentRecoveryTotal).toBe(15000);
+    expect(decDigest.activities.some(a => a.badgeLabel === 'Cash Sale')).toBe(true);
+    expect(decDigest.activities.some(a => a.badgeLabel === 'Wholesale Sale')).toBe(true);
+    expect(decDigest.activities.some(a => a.badgeLabel === 'Vendor Payment')).toBe(true);
+    expect(decDigest.activities.some(a => a.badgeLabel === 'Daily Expense')).toBe(true);
+    expect(decDigest.activities.some(a => a.badgeLabel === 'Installment Plan')).toBe(true);
+    expect(decDigest.activities.some(a => a.badgeLabel === 'Qist Received')).toBe(true);
+    expect(decDigest.activities.some(a => a.refNumber === 'INV-NOV-1')).toBe(false);
+
+    // Verify November archive remains intact & accessible
+    const novDigest = getMonthlyDashboardDigest('2026-11');
+    expect(novDigest.summary.purchasesCount).toBe(1);
+    expect(novDigest.summary.purchasesTotal).toBe(1200000);
+    expect(novDigest.summary.cashSalesCount).toBe(1);
+    expect(novDigest.summary.cashSalesTotal).toBe(145000);
+    expect(getAvailableDashboardMonths(new Date('2026-12-16T00:00:00Z'))).toEqual(
+      expect.arrayContaining(['2026-12', '2026-11'])
+    );
+    expect(getCurrentCalendarMonthKey(new Date('2027-01-01T00:05:00Z'))).toBe('2027-01');
+
+    // Verify 30-day trend graph data returns 30 days & captures daily sales + installment collections
+    const trend30 = getDailyDashboardTrend({
+      mode: 'rolling30',
+      referenceDate: new Date(),
+    });
+    expect(trend30).toHaveLength(30);
+    const dec10 = trend30.find(p => p.date === '2026-12-10');
+    const dec12 = trend30.find(p => p.date === '2026-12-12');
+    const dec15 = trend30.find(p => p.date === '2026-12-15');
+    expect(dec10?.dailySales).toBe(150000);
+    expect(dec12?.wholesaleSales).toBe(280000);
+    expect(dec15?.installmentDownPayments).toBe(40000);
+    const totalInstallmentCollections30 = trend30.reduce((s, p) => s + p.installmentCollections, 0);
+    expect(totalInstallmentCollections30).toBe(55000); // 40,000 down payment + 15,000 Qist
+
+    // Verify Dashboard UI contains Activity Feed, 30-Day Recharts AreaChart, and Monthly Submitted Forms
+    const dashSrc = readFileSync(resolve(process.cwd(), 'src/components/dashboard/DashboardView.tsx'), 'utf8');
+    expect(dashSrc).toContain('Live Software Activity Feed');
+    expect(dashSrc).toContain('30-Day Cycle: Daily Sales &amp; Installment Collections');
+    expect(dashSrc).toContain('<AreaChart');
+    expect(dashSrc).toContain('Monthly Submitted Forms');
+    expect(memoryStorage.size).toBe(0);
+  });
+
+  it('43. Parses all 89 AL_ACTIVITY, 102 AL_AUDIT_SETUP & 88 AL_CHANGES XML rows from Dec 18 DWR parts with 100% ERP ledger parity', () => {
+    clearToProductionEmpty();
+    memoryStorage.clear();
+
+    // 1. Parse raw binary concatenated Dec 18 Paste files directly
+    const rawPasteBuf = Buffer.concat([
+      readFileSync(resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_17PM_7c0c3b83')),
+      readFileSync(resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_18PM_d2c0edc4')),
+      readFileSync(resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_19PM_d4825e7c')),
+    ]);
+    const parsedRaw = parseOracleDumpContent(rawPasteBuf);
+    expect(parsedRaw.activities).toHaveLength(89);
+    expect(parsedRaw.auditTables).toHaveLength(102);
+    expect(parsedRaw.auditTables.filter(t => t.status === 'UNSUPPORTED').map(t => t.tableName)).toEqual(['VRF']);
+    expect(parsedRaw.alChanges.forms).toHaveLength(4);
+    expect(parsedRaw.alChanges.recoverySlips).toHaveLength(44);
+    expect(parsedRaw.alChanges.debits).toHaveLength(40);
+    expect(parsedRaw.alChanges.debits.filter(d => d.netActive)).toHaveLength(20);
+    expect(parsedRaw.alChanges.rawChangeCount).toBe(88);
+    expect(parsedRaw.alChanges.recoverySlips.some(s => s.remarks === 'LED"32" SMART GOLD')).toBe(true);
+
+    // 2. Parse & ingest bundled PROVIDED_DWR_COMPLETE_DUMP into active ERP storage
+    const snapshot = ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
+      sourceName: 'wr_backup_final_02122026.dmp',
+      persistRemote: false,
+    });
+    expect(snapshot.datasetVersion).toBe(2);
+    expect(snapshot.counts.activities).toBe(89);
+    expect(snapshot.counts.auditTables).toBe(102);
+    expect(snapshot.counts.forms).toBe(4);
+    expect(snapshot.counts.recoverySlips).toBe(44);
+    expect(snapshot.counts.debits).toBe(40);
+
+    // 3. Verify all 4 FORM installment accounts & commitments + 44 recovery slip customers/vouchers
+    const installments = getInstallmentAccounts();
+    expect(installments.map(a => a.accountNumber)).toEqual(
+      expect.arrayContaining(['IA-676', 'L-147', 'L-148', 'L-149'])
+    );
+    const noman = installments.find(a => a.accountNumber === 'IA-676');
+    expect(noman?.customerName).toBe('NOMAN');
+    expect(Number.isInteger(noman?.durationMonths)).toBe(true);
+    expect(noman?.guarantor1Name).toBe('FIZAN AHMED');
+    expect(noman?.guarantor2Name).toBe('MHABOB ARRHMAN');
+
+    const shakeel = installments.find(a => a.accountNumber === 'L-148');
+    expect(shakeel?.schedule).toHaveLength(9);
+
+    const commitments = getInstallmentCommitments();
+    expect(commitments.some(c => c.accountNumber === 'L-147')).toBe(true);
+    expect(commitments.some(c => c.accountNumber === 'L-149')).toBe(true);
+
+    expect(getCustomers()).toHaveLength(48); // 4 FORM + 44 SLIP_DTL
+    expect(getVouchers().filter(v => v.id.startsWith('VCH-DWR-SLIP-'))).toHaveLength(44);
+    expect(getAuditLogs().length).toBeGreaterThanOrEqual(89);
+
+    // 4. Verify 100% Audit Check PASS & zero discrepancies
+    const audit = runComprehensiveErpAuditCheck();
+    expect(audit.overallStatus).toBe('PASS');
+    expect(audit.scorePercent).toBe(100);
+    expect(audit.discrepancies).toEqual([]);
+    expect(audit.oracleMigration.activitiesInAuditLog).toBe(89);
+    expect(audit.oracleMigration.auditTablesVerified).toBe(102);
+    expect(audit.oracleMigration.formsIngested).toBe(4);
+    expect(audit.oracleMigration.recoverySlipsIngested).toBe(44);
+    expect(audit.oracleMigration.debitsTracked).toBe(40);
+    expect(memoryStorage.size).toBe(0);
+  });
+
+  it('44. Computes Installment Aging Breakdown, 30-Day Monthly Summary Report, and Multi-Sheet DWR/Summary Exports accurately', () => {
+    clearToProductionEmpty();
+    memoryStorage.clear();
+
+    const { customer, supplier, product } = seedCleanFixtures();
+    saveProduct({
+      ...product,
+      id: 'PROD-SUM-1',
+      name: 'Dawlance 1.5T Inverter',
+      sku: 'DAW-INV-18',
+      barcode: 'BC-SUM-1',
+      purchasePrice: 100000,
+      retailPrice: 140000,
+      stockQuantity: 10,
+    });
+
+    // Purchase + Sales in December 2026
+    createPurchaseInvoice({
+      invoiceNumber: 'PUR-DEC-100',
+      supplierId: supplier.id,
+      supplierName: supplier.companyName,
+      date: '2026-12-05',
+      items: [{
+        productId: 'PROD-SUM-1',
+        productName: 'Dawlance 1.5T Inverter',
+        brand: 'Dawlance',
+        modelNumber: 'INV-18',
+        quantity: 4,
+        purchasePrice: 100000,
+        total: 400000,
+      }],
+      subTotal: 400000,
+      discount: 0,
+      tax: 0,
+      freightCharges: 0,
+      grandTotal: 400000,
+      paidAmount: 400000,
+      remainingBalance: 0,
+      paymentMethod: 'Cash',
+      status: 'Received',
+    });
+
+    createSalesInvoice({
+      invoiceNumber: 'INV-DEC-200',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      saleType: 'Cash',
+      date: '2026-12-10',
+      items: [{
+        productId: 'PROD-SUM-1',
+        productName: 'Dawlance 1.5T Inverter',
+        brand: 'Dawlance',
+        modelNumber: 'INV-18',
+        quantity: 2,
+        unitPrice: 140000,
+        costPrice: 100000,
+        discount: 0,
+        total: 280000,
+      }],
+      subTotal: 280000,
+      discount: 0,
+      tax: 0,
+      grandTotal: 280000,
+      paidAmount: 280000,
+      changeAmount: 0,
+      remainingBalance: 0,
+      paymentMethod: 'Cash',
+      salesPerson: 'Admin',
+    });
+
+    recordDailyShopExpense({
+      amount: 5000,
+      paymentMethod: 'Cash',
+      date: '2026-12-12',
+      description: 'Showroom Tea & Electricity Bill',
+    });
+
+    // Installment account with Overdue (Dec 10), Due Today (Dec 18), Upcoming in Dec (Dec 25), and Next Month (Jan 10)
+    const inst = createInstallmentAccount({
+      accountNumber: 'AGING-DEC-1',
+      salesInvoiceNo: 'INV-AGING-1',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      customerCnic: customer.cnic,
+      customerAddress: customer.address,
+      productId: 'PROD-SUM-1',
+      productName: 'Dawlance 1.5T Inverter',
+      productModel: 'INV-18',
+      cashPrice: 140000,
+      installmentPrice: 160000,
+      downPayment: 40000,
+      financedAmount: 100000,
+      markupPercentage: 20,
+      markupAmount: 20000,
+      totalFinancedPayable: 120000,
+      totalPayableWithDown: 160000,
+      durationMonths: 4,
+      monthlyInstallment: 30000,
+      startDate: '2026-12-01',
+      firstDueDate: '2026-12-10',
+      recoveryOfficerId: 'EMP-1',
+      recoveryOfficerName: 'Kamran',
+      schedule: [
+        { installmentNumber: 1, dueDate: '2026-12-10', principalAmount: 25000, markupAmount: 5000, totalDue: 30000, paidAmount: 0, remainingAmount: 30000, status: 'Overdue' },
+        { installmentNumber: 2, dueDate: '2026-12-18', principalAmount: 25000, markupAmount: 5000, totalDue: 30000, paidAmount: 0, remainingAmount: 30000, status: 'Upcoming' },
+        { installmentNumber: 3, dueDate: '2026-12-25', principalAmount: 25000, markupAmount: 5000, totalDue: 30000, paidAmount: 0, remainingAmount: 30000, status: 'Upcoming' },
+        { installmentNumber: 4, dueDate: '2027-01-10', principalAmount: 25000, markupAmount: 5000, totalDue: 30000, paidAmount: 0, remainingAmount: 30000, status: 'Upcoming' },
+      ],
+    });
+    expect(inst.accountNumber).toBe('AGING-DEC-1');
+
+    const aging = getInstallmentAgingBreakdown({
+      asOfDate: '2026-12-18',
+      monthKey: '2026-12',
+    });
+    expect(aging.overdue.count).toBe(1);
+    expect(aging.overdue.amount).toBe(30000);
+    expect(aging.overdue.items[0].daysDelta).toBe(8);
+    expect(aging.dueToday.count).toBe(1);
+    expect(aging.dueToday.amount).toBe(30000);
+    expect(aging.upcoming.count).toBe(1); // Only Dec 25, excludes Jan 10 from current month!
+    expect(aging.upcoming.amount).toBe(30000);
+    expect(aging.collectedThisMonth).toBe(40000); // Down payment in Dec
+    expect(aging.totalScheduledPending).toBe(90000);
+
+    // Verify 30-day cycle Monthly Summary Report aggregation
+    const summary30 = getMonthlyCycleSummaryReport({
+      mode: 'rolling30',
+      monthKey: '2026-12',
+      referenceDate: new Date('2026-12-18T12:00:00Z'),
+    });
+    expect(summary30.netSalesTotal).toBe(280000);
+    expect(summary30.cogsTotal).toBe(200000);
+    expect(summary30.dailyExpensesTotal).toBe(5000);
+    expect(summary30.totalExpenses).toBe(205000); // COGS 200k + Shop Expense 5k
+    expect(summary30.netProfit).toBe(75000); // 280k - 205k
+    expect(summary30.purchasesTotal).toBe(400000);
+    expect(summary30.recoveriesIn).toBe(40000);
+
+    // Verify Excel workbooks build cleanly for Monthly Summary + DWR Saved Records
+    const summaryWb = buildMonthlySummaryWorkbook(summary30, aging);
+    expect(summaryWb.SheetNames).toEqual(['Monthly_Summary', 'Aging_Summary', 'Installment_Schedule']);
+    const summaryRows = XLSX.utils.sheet_to_json(summaryWb.Sheets['Monthly_Summary']) as Array<{ Metric: string; Value: any }>;
+    expect(summaryRows.find(r => r.Metric === 'Net Profit (PKR)')?.Value).toBe(75000);
+
+    const mig = ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
+      sourceName: 'wr_backup_final_02122026.dmp',
+      persistRemote: false,
+    });
+    const dwrWb = buildDwrMigrationWorkbook(mig);
+    expect(dwrWb.SheetNames).toEqual([
+      'DWR_FORM_Accounts',
+      'DWR_SLIP_DTL_Recoveries',
+      'DWR_DEBIT_Schedules',
+      'DWR_AL_ACTIVITY',
+      'DWR_AL_AUDIT_SETUP',
+    ]);
+    const formRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_FORM_Accounts']) as Array<Record<string, any>>;
+    expect(formRows).toHaveLength(4);
+    expect(formRows.some(r => r['A/C #'] === 'IA-676')).toBe(true);
+
+    // Verify DashboardView & AuditBackupView controls + absence of forbidden window.open/alert
+    const dashSrc = readFileSync(resolve(process.cwd(), 'src/components/dashboard/DashboardView.tsx'), 'utf8');
+    expect(dashSrc).toContain('Installment Aging Breakdown');
+    expect(dashSrc).toContain('Monthly Summary Report');
+    expect(dashSrc).toContain('monthly-summary-print-sheet');
+    expect(dashSrc).toContain('Export All DWR (.xlsx)');
+    expect(dashSrc).not.toContain('window.open(');
+    expect(dashSrc).not.toContain('window.alert(');
+
+    const auditSrc = readFileSync(resolve(process.cwd(), 'src/components/audit/AuditBackupView.tsx'), 'utf8');
+    expect(auditSrc).toContain('Export DWR (.xlsx)');
     expect(memoryStorage.size).toBe(0);
   });
 });

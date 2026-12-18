@@ -26,7 +26,7 @@ import { SuperAdminView } from './components/admin/SuperAdminView';
 import {
   subscribeToDatabase, checkInVisitor, markStaffCheckIn, getEmployees,
   getLastCloudSyncError, clearLastCloudSyncError, hydrateMonthlyFormsFromStorage,
-  hydrateOracleMigrationFromStorage
+  hydrateOracleMigrationFromStorage, hydrateErpDatabaseFromStorage
 } from './services/storage';
 import { useAuth } from './context/AuthContext';
 
@@ -48,6 +48,7 @@ export default function App() {
   const [selectedEmpId, setSelectedEmpId] = useState('');
 
   useEffect(() => {
+    void hydrateErpDatabaseFromStorage();
     void hydrateMonthlyFormsFromStorage();
     void hydrateOracleMigrationFromStorage();
     const unsubscribe = subscribeToDatabase(() => {

@@ -2372,6 +2372,7 @@ async function startServer() {
       }
       const sanitized = {
         version: 1,
+        datasetVersion: Number(body.datasetVersion) || 1,
         sourceName: String(body.sourceName || 'wr_backup_final_02122026.dmp').slice(0, 260),
         migratedAt: String(body.migratedAt || new Date().toISOString()).slice(0, 64),
         metadata: {
@@ -2384,15 +2385,92 @@ async function startServer() {
           instScn: String(body.metadata.instScn || '').slice(0, 40),
         },
         sequences: Array.isArray(body.sequences) ? body.sequences.slice(0, 200) : [],
+        auditTables: Array.isArray(body.auditTables) ? body.auditTables.slice(0, 500) : [],
         operators: Array.isArray(body.operators) ? body.operators.slice(0, 200) : [],
         moduleCatalog: Array.isArray(body.moduleCatalog) ? body.moduleCatalog.slice(0, 200) : [],
         counts: body.counts && typeof body.counts === 'object' ? body.counts : {},
         activities: Array.isArray(body.activities) ? body.activities.slice(0, 2000) : [],
+        alChanges: body.alChanges && typeof body.alChanges === 'object'
+          ? {
+              forms: Array.isArray(body.alChanges.forms) ? body.alChanges.forms.slice(0, 500) : [],
+              debits: Array.isArray(body.alChanges.debits) ? body.alChanges.debits.slice(0, 2000) : [],
+              recoverySlips: Array.isArray(body.alChanges.recoverySlips) ? body.alChanges.recoverySlips.slice(0, 2000) : [],
+              rawChangeCount: Number(body.alChanges.rawChangeCount || 0),
+            }
+          : { forms: [], debits: [], recoverySlips: [], rawChangeCount: 0 },
       };
       await writeOracleMigrationDisk(sanitized);
       res.status(201).json({ saved: true, migration: sanitized });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Could not persist Oracle migration snapshot.' });
+    }
+  });
+
+  // ---------------- FULL ERP STATE DURABLE PERSISTENCE ----------------
+  const erpStateFile = path.join(formsDataDir, 'erp-state.json');
+  let erpStateWriteQueue: Promise<void> = Promise.resolve();
+
+  const readErpStateDisk = async (): Promise<any | null> => {
+    try {
+      const raw = await fs.promises.readFile(erpStateFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && parsed.data ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeErpStateDisk = async (payload: any): Promise<void> => {
+    const task = erpStateWriteQueue.then(async () => {
+      await fs.promises.mkdir(formsDataDir, { recursive: true });
+      const tmpPath = `${erpStateFile}.${process.pid}.${Date.now()}.tmp`;
+      await fs.promises.writeFile(tmpPath, JSON.stringify(payload), 'utf8');
+      await fs.promises.rename(tmpPath, erpStateFile);
+    });
+    erpStateWriteQueue = task.catch(() => {});
+    return task;
+  };
+
+  app.get('/api/erp-state', async (_req: Request, res: Response) => {
+    try {
+      const state = await readErpStateDisk();
+      res.json({ state });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not load ERP state snapshot.' });
+    }
+  });
+
+  app.post('/api/erp-state', async (req: Request, res: Response) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body) || !body.data || typeof body.data !== 'object') {
+        res.status(400).json({ error: 'Invalid ERP state snapshot payload.' });
+        return;
+      }
+      const serialized = JSON.stringify(body);
+      if (serialized.length > 15 * 1024 * 1024) {
+        res.status(413).json({ error: 'ERP state snapshot exceeds 15 MB storage cap.' });
+        return;
+      }
+      const envelope = {
+        version: 1,
+        updatedAt: String(body.updatedAt || new Date().toISOString()).slice(0, 64),
+        data: body.data,
+      };
+      await writeErpStateDisk(envelope);
+      res.status(201).json({ saved: true, updatedAt: envelope.updatedAt });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not persist ERP state snapshot.' });
+    }
+  });
+
+  app.delete('/api/erp-state', async (_req: Request, res: Response) => {
+    try {
+      await erpStateWriteQueue;
+      await fs.promises.rm(erpStateFile, { force: true });
+      res.json({ deleted: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Could not clear ERP state snapshot.' });
     }
   });
 

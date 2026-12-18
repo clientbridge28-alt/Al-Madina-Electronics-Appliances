@@ -216,21 +216,25 @@ export interface BatchWriteOp {
 
 export async function commitCloudBatch(ops: BatchWriteOp[]): Promise<void> {
   if (!db || !auth?.currentUser || ops.length === 0) return;
+  const CHUNK_SIZE = 400;
   try {
-    const batch = writeBatch(db);
-    for (const op of ops) {
-      const safeId = sanitizeDocId(op.id);
-      const clean = buildCloudDocPayload(op.collection, safeId, op.data);
-      const ref = doc(db, op.collection, safeId);
-      if (op.merge === false) {
-        batch.set(ref, clean);
-      } else {
-        batch.set(ref, clean, { merge: true });
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const safeId = sanitizeDocId(op.id);
+        const clean = buildCloudDocPayload(op.collection, safeId, op.data);
+        const ref = doc(db, op.collection, safeId);
+        if (op.merge === false) {
+          batch.set(ref, clean);
+        } else {
+          batch.set(ref, clean, { merge: true });
+        }
       }
+      await batch.commit();
     }
-    await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, ops.map(o => `${o.collection}/${o.id}`).join(','));
+    handleFirestoreError(error, OperationType.WRITE, ops.slice(0, 10).map(o => `${o.collection}/${o.id}`).join(','));
   }
 }
 

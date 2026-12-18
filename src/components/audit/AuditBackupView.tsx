@@ -7,10 +7,10 @@ import {
   getAuditLogs, exportDatabaseJSON, getDatabaseSnapshot,
   getBackupRecords, addBackupRecord, logAuditAction, subscribeToDatabase,
   getOracleMigrationSnapshot, ingestOracleDumpMigration,
-  runComprehensiveErpAuditCheck, type ErpAuditReport
+  runComprehensiveErpAuditCheck, syncPendingDwrDataToCloud, type ErpAuditReport
 } from '../../services/storage';
 import {
-  PROVIDED_DWR_BACKUP_DUMP,
+  PROVIDED_DWR_COMPLETE_DUMP,
   parseOracleDumpContent,
   type ParsedOracleDump
 } from '../../services/oracleDumpMigration';
@@ -18,6 +18,7 @@ import {
   computeCanonicalSnapshotChecksum,
   exportCollectionToCSV,
   exportFullWorkbookBackup,
+  exportDwrMigrationWorkbook,
 } from '../../services/excelService';
 import { pushBackupToWordPress } from '../../services/wordpressService';
 import { ORG_ID, type BackupRecord } from '../../types/rbac';
@@ -53,7 +54,9 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
   const [rawDumpInput, setRawDumpInput] = useState('');
   const [selectedFileName, setSelectedFileName] = useState('');
   const [pendingPreview, setPendingPreview] = useState<ParsedOracleDump | null>(null);
-  const [migrationTab, setMigrationTab] = useState<'modules' | 'sequences' | 'activities'>('modules');
+  const [migrationTab, setMigrationTab] = useState<'dwrRecords' | 'modules' | 'tables' | 'sequences' | 'activities'>('dwrRecords');
+  const [dwrSearch, setDwrSearch] = useState('');
+  const [dwrRecordFilter, setDwrRecordFilter] = useState<'all' | 'forms' | 'slips' | 'debits'>('all');
 
   const handleFullExcelBackup = async () => {
     setBusy(true);
@@ -208,7 +211,7 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
   const handleIngestProvidedDwrDump = () => {
     setBusy(true);
     try {
-      const parsed = parseOracleDumpContent(PROVIDED_DWR_BACKUP_DUMP);
+      const parsed = parseOracleDumpContent(PROVIDED_DWR_COMPLETE_DUMP);
       setSelectedFileName('wr_backup_final_02122026.dmp');
       setPendingPreview(parsed);
       const ingested = ingestOracleDumpMigration(parsed, {
@@ -220,7 +223,7 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
       setAuditReport(report);
       setStatusMsg({
         type: report.overallStatus === 'PASS' ? 'success' : 'error',
-        text: `Ingested DWR backup (${ingested.metadata.exportedAt}): ${ingested.counts.sequences} sequences, ${ingested.counts.operators} operators, ${ingested.counts.activities} AL_ACTIVITY rows. Cross-module audit: ${report.overallStatus} (${report.scorePercent}%).`,
+        text: `Ingested DWR backup (${ingested.metadata.exportedAt}): ${ingested.counts.activities} AL_ACTIVITY rows, ${ingested.counts.auditTables || 0} tracked tables, ${ingested.counts.forms || 0} FORM accounts, ${ingested.counts.recoverySlips || 0} SLIP_DTL slips & ${ingested.counts.debits || 0} DEBIT rows. Audit: ${report.overallStatus} (${report.scorePercent}%).`,
       });
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err?.message || 'Failed to ingest DWR backup dump.' });
@@ -233,7 +236,7 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
     setBusy(true);
     try {
       if (syncOracleFirst) {
-        const parsed = parseOracleDumpContent(PROVIDED_DWR_BACKUP_DUMP);
+        const parsed = parseOracleDumpContent(PROVIDED_DWR_COMPLETE_DUMP);
         setSelectedFileName('wr_backup_final_02122026.dmp');
         setPendingPreview(parsed);
         ingestOracleDumpMigration(parsed, {
@@ -291,6 +294,32 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
     }
   };
 
+  const handleExportDwrExcel = () => {
+    const snap = activeMigration;
+    if (!snap) {
+      setStatusMsg({ type: 'error', text: 'Ingest or load the DWR Oracle dump first before exporting.' });
+      return;
+    }
+    const file = exportDwrMigrationWorkbook(snap);
+    logAuditAction('Backup', 'Export DWR Migration Workbook', `Exported DWR Oracle records workbook (${file})`);
+    setStatusMsg({
+      type: 'success',
+      text: `All DWR client records exported cleanly to Excel (${file}).`,
+    });
+  };
+
+  const handleSyncDwrCloud = async () => {
+    setBusy(true);
+    try {
+      const res = await syncPendingDwrDataToCloud();
+      setStatusMsg({ type: res.synced ? 'success' : 'info', text: res.message });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.message || 'Could not sync DWR records to cloud.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const filteredLogs = logs.filter(l =>
     l.userName.toLowerCase().includes(searchQuery.toLowerCase()) ||
     l.module.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -303,6 +332,53 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
   const activeOperators = pendingPreview?.operators || activeMigration?.operators || [];
   const activeModules = pendingPreview?.moduleCatalog || activeMigration?.moduleCatalog || [];
   const activeActivities = pendingPreview?.activities || activeMigration?.activities || [];
+  const activeAuditTables = pendingPreview?.auditTables || activeMigration?.auditTables || [];
+  const activeAlChanges = pendingPreview?.alChanges || activeMigration?.alChanges || {
+    forms: [],
+    debits: [],
+    recoverySlips: [],
+    rawChangeCount: 0,
+  };
+
+  const dwrQuery = dwrSearch.trim().toLowerCase();
+  const filteredForms = activeAlChanges.forms.filter(f =>
+    !dwrQuery ||
+    f.acno.toLowerCase().includes(dwrQuery) ||
+    f.cname.toLowerCase().includes(dwrQuery) ||
+    f.cmobile.toLowerCase().includes(dwrQuery) ||
+    f.mixItem.toLowerCase().includes(dwrQuery) ||
+    f.sector.toLowerCase().includes(dwrQuery) ||
+    f.refName.toLowerCase().includes(dwrQuery) ||
+    (f.commitment || '').toLowerCase().includes(dwrQuery)
+  );
+  const filteredSlips = activeAlChanges.recoverySlips.filter(s =>
+    !dwrQuery ||
+    s.acno.toLowerCase().includes(dwrQuery) ||
+    s.cname.toLowerCase().includes(dwrQuery) ||
+    s.slip.toLowerCase().includes(dwrQuery) ||
+    s.srno.toLowerCase().includes(dwrQuery) ||
+    s.refRcv.toLowerCase().includes(dwrQuery) ||
+    s.remarks.toLowerCase().includes(dwrQuery) ||
+    s.address.toLowerCase().includes(dwrQuery)
+  );
+  const filteredDebits = activeAlChanges.debits.filter(d =>
+    !dwrQuery ||
+    d.acno.toLowerCase().includes(dwrQuery) ||
+    d.dudate.toLowerCase().includes(dwrQuery) ||
+    d.action.toLowerCase().includes(dwrQuery)
+  );
+  const filteredAuditTables = activeAuditTables.filter(t =>
+    !dwrQuery ||
+    t.tableName.toLowerCase().includes(dwrQuery) ||
+    t.status.toLowerCase().includes(dwrQuery)
+  );
+  const filteredActivities = activeActivities.filter(act =>
+    !dwrQuery ||
+    act.userName.toLowerCase().includes(dwrQuery) ||
+    act.formPath.toLowerCase().includes(dwrQuery) ||
+    act.action.toLowerCase().includes(dwrQuery) ||
+    act.requestId.toLowerCase().includes(dwrQuery)
+  );
 
   return (
     <div className="space-y-6">
@@ -605,6 +681,23 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
             </button>
             <button
               type="button"
+              onClick={handleExportDwrExcel}
+              disabled={!activeMigration || busy}
+              className="flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 text-xs font-bold text-white transition whitespace-nowrap disabled:opacity-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span>Export DWR (.xlsx)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSyncDwrCloud}
+              disabled={busy}
+              className="rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-2 text-xs font-bold text-blue-800 transition whitespace-nowrap disabled:opacity-50"
+            >
+              Sync DWR Cloud
+            </button>
+            <button
+              type="button"
               onClick={() => setShowPasteBox(v => !v)}
               className="rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 transition whitespace-nowrap"
             >
@@ -667,44 +760,290 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
           <div className="p-4">
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Ingested Records</span>
             <p className="text-sm font-bold text-emerald-700 mt-1 tabular-nums">
-              {activeActivities.length} Activity Rows
+              {activeActivities.length} Activity • {activeAlChanges.rawChangeCount} XML Rows
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-              {activeModules.length} Legacy PHP Modules Mapped
+              {activeAlChanges.forms.length} Forms • {activeAlChanges.recoverySlips.length} Slips • {activeAuditTables.length} Tables
             </p>
           </div>
         </div>
 
-        {/* Sub-navigation Tabs */}
-        <div className="px-4 pt-3 border-b border-slate-100 flex items-center gap-4 text-xs">
-          <button
-            type="button"
-            onClick={() => setMigrationTab('modules')}
-            className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
-              migrationTab === 'modules' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Legacy Modules Readiness ({activeModules.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setMigrationTab('sequences')}
-            className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
-              migrationTab === 'sequences' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Sequences &amp; Operators ({activeSequences.length + activeOperators.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setMigrationTab('activities')}
-            className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
-              migrationTab === 'activities' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            AL_ACTIVITY Stream ({activeActivities.length})
-          </button>
+        {/* Sub-navigation Tabs & Unified DWR Search */}
+        <div className="px-4 pt-3 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-4 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setMigrationTab('dwrRecords')}
+              className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+                migrationTab === 'dwrRecords' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              DWR Client Records ({activeAlChanges.rawChangeCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMigrationTab('modules')}
+              className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+                migrationTab === 'modules' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Legacy Modules ({activeModules.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMigrationTab('tables')}
+              className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+                migrationTab === 'tables' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Tracked Tables ({activeAuditTables.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMigrationTab('sequences')}
+              className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+                migrationTab === 'sequences' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Sequences &amp; Operators ({activeSequences.length + activeOperators.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMigrationTab('activities')}
+              className={`pb-2.5 font-bold border-b-2 transition whitespace-nowrap ${
+                migrationTab === 'activities' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              AL_ACTIVITY Stream ({activeActivities.length})
+            </button>
+          </div>
+
+          <div className="relative pb-2 lg:w-72">
+            <Search className="absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={dwrSearch}
+              onChange={e => setDwrSearch(e.target.value)}
+              placeholder="Search A/C #, Slip #, Name, Item..."
+              className="w-full rounded-xl border border-slate-200 pl-8 pr-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-indigo-600"
+            />
+          </div>
         </div>
+
+        {migrationTab === 'dwrRecords' && (
+          <div className="divide-y divide-slate-100">
+            <div className="px-4 py-2.5 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  ['all', `All Records (${filteredForms.length + filteredSlips.length + filteredDebits.length})`],
+                  ['forms', `Installment Forms (${filteredForms.length})`],
+                  ['slips', `Recovery Slips (${filteredSlips.length})`],
+                  ['debits', `Debit Schedules (${filteredDebits.length})`],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setDwrRecordFilter(key)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition whitespace-nowrap ${
+                      dwrRecordFilter === key
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {onNavigate && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('installments')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700"
+                  >
+                    <span>Open Installments</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('customers')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700"
+                  >
+                    <span>Open Customers</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {(dwrRecordFilter === 'all' || dwrRecordFilter === 'forms') && (
+              <div className="overflow-x-auto max-h-72">
+                <div className="px-4 py-2 bg-indigo-50/50 border-b border-indigo-100 text-[11px] font-bold text-indigo-900 uppercase tracking-wider">
+                  DWR Installment Forms ({filteredForms.length})
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px]">
+                    <tr>
+                      <th className="py-2 px-4">A/C #</th>
+                      <th className="py-2 px-4">Customer &amp; Mobile</th>
+                      <th className="py-2 px-4">Item / Sector</th>
+                      <th className="py-2 px-4 text-right">Total</th>
+                      <th className="py-2 px-4 text-right">Advance</th>
+                      <th className="py-2 px-4 text-right">Months</th>
+                      <th className="py-2 px-4">Guarantors / Commitment</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredForms.map(f => (
+                      <tr key={f.acno} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-mono font-bold text-indigo-700 whitespace-nowrap">
+                          {f.acno}
+                          {f.oldAcc && <span className="block text-[10px] text-slate-400">Old: {f.oldAcc}</span>}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <p className="font-bold text-slate-900">{f.cname} {f.cfname ? `S/O ${f.cfname}` : ''}</p>
+                          <p className="text-[11px] text-slate-500 font-mono">{f.cmobile} {f.cnewnic ? `• NIC ${f.cnewnic}` : ''}</p>
+                          <p className="text-[11px] text-slate-500 truncate max-w-xs">{f.cresadd}</p>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <p className="font-semibold text-slate-800">{f.mixItem}</p>
+                          <p className="text-[11px] text-slate-500">{f.typeForm} • {f.sector} • Ref: {f.refName || '-'}</p>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900">Rs {f.total.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">Rs {f.advance.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">{f.noOfMonth}m</td>
+                        <td className="py-2.5 px-4 text-[11px] text-slate-600 max-w-xs">
+                          {f.g1Name && <p>G1: {f.g1Name} ({f.g1Phres || '-'})</p>}
+                          {f.g2Name && <p>G2: {f.g2Name} ({f.g2Phoff || '-'})</p>}
+                          {f.commitment && <p className="text-amber-800 font-semibold">{f.commitment}</p>}
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredForms.length === 0 && (
+                      <tr><td colSpan={7} className="p-4 text-center text-slate-400">No matching DWR FORM records.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {(dwrRecordFilter === 'all' || dwrRecordFilter === 'slips') && (
+              <div className="overflow-x-auto max-h-80">
+                <div className="px-4 py-2 bg-emerald-50/50 border-b border-emerald-100 text-[11px] font-bold text-emerald-900 uppercase tracking-wider">
+                  DWR Recovery Slips — SLIP_DTL ({filteredSlips.length})
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                    <tr>
+                      <th className="py-2 px-4">Slip # / SR#</th>
+                      <th className="py-2 px-4">A/C #</th>
+                      <th className="py-2 px-4">Date</th>
+                      <th className="py-2 px-4">Customer &amp; Address</th>
+                      <th className="py-2 px-4 text-right">Amount</th>
+                      <th className="py-2 px-4">Collector</th>
+                      <th className="py-2 px-4">Item / Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredSlips.map(s => (
+                      <tr key={`${s.slip}-${s.srno}`} className="hover:bg-slate-50/70">
+                        <td className="py-2 px-4 font-mono whitespace-nowrap">
+                          <span className="font-bold text-slate-900">{s.slip}</span>
+                          <span className="block text-[10px] text-slate-400">SR {s.srno}</span>
+                        </td>
+                        <td className="py-2 px-4 font-mono font-bold text-indigo-700 whitespace-nowrap">{s.acno}</td>
+                        <td className="py-2 px-4 font-mono text-slate-600 whitespace-nowrap">{s.date1}</td>
+                        <td className="py-2 px-4">
+                          <p className="font-semibold text-slate-900">{s.cname}</p>
+                          <p className="text-[11px] text-slate-500 truncate max-w-xs">{s.address}</p>
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono font-bold tabular-nums text-emerald-700 whitespace-nowrap">
+                          Rs {s.amount.toLocaleString()}
+                        </td>
+                        <td className="py-2 px-4 font-semibold text-slate-700 whitespace-nowrap">{s.refRcv || '-'}</td>
+                        <td className="py-2 px-4 text-[11px] text-slate-600 max-w-xs">{s.remarks}</td>
+                      </tr>
+                    ))}
+                    {filteredSlips.length === 0 && (
+                      <tr><td colSpan={7} className="p-4 text-center text-slate-400">No matching recovery slips.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {(dwrRecordFilter === 'all' || dwrRecordFilter === 'debits') && (
+              <div className="overflow-x-auto max-h-72">
+                <div className="px-4 py-2 bg-amber-50/50 border-b border-amber-100 text-[11px] font-bold text-amber-900 uppercase tracking-wider">
+                  DWR Installment Debit Schedules — DEBIT ({filteredDebits.length} rows)
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                    <tr>
+                      <th className="py-2 px-4">A/C #</th>
+                      <th className="py-2 px-4">Due Date</th>
+                      <th className="py-2 px-4 text-right">Monthly Amount</th>
+                      <th className="py-2 px-4">Action</th>
+                      <th className="py-2 px-4">Net Schedule Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredDebits.map((d, i) => (
+                      <tr key={`${d.acno}-${d.dudate}-${d.action}-${i}`} className="hover:bg-slate-50/70">
+                        <td className="py-2 px-4 font-mono font-bold text-slate-900">{d.acno}</td>
+                        <td className="py-2 px-4 font-mono text-slate-600">{d.dudate}</td>
+                        <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-800">
+                          Rs {Math.round(d.monthly).toLocaleString()}
+                        </td>
+                        <td className="py-2 px-4 font-mono text-[11px] font-bold">{d.action}</td>
+                        <td className="py-2 px-4">
+                          <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                            d.netActive ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                          }`}>
+                            {d.netActive ? 'Active Schedule' : 'Deleted in DWR'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredDebits.length === 0 && (
+                      <tr><td colSpan={5} className="p-4 text-center text-slate-400">No matching debit rows.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {migrationTab === 'tables' && (
+          <div className="overflow-x-auto max-h-72">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                <tr>
+                  <th className="py-2.5 px-4">Oracle Table Name</th>
+                  <th className="py-2.5 px-4">Audit Status</th>
+                  <th className="py-2.5 px-4">Tracking Mode Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredAuditTables.map(t => (
+                  <tr key={t.tableName} className="hover:bg-slate-50/70">
+                    <td className="py-2 px-4 font-mono font-bold text-slate-900">{t.tableName}</td>
+                    <td className="py-2 px-4">
+                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                        t.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                      }`}>{t.status}</span>
+                    </td>
+                    <td className="py-2 px-4 text-slate-600">{t.details}</td>
+                  </tr>
+                ))}
+                {filteredAuditTables.length === 0 && (
+                  <tr><td colSpan={3} className="p-6 text-center text-slate-400">No AL_AUDIT_SETUP entries loaded.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {migrationTab === 'modules' && (
           <div className="overflow-x-auto max-h-72">
@@ -804,7 +1143,7 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {activeActivities.map(act => (
+                {filteredActivities.map(act => (
                   <tr key={act.id} className="hover:bg-slate-50/70">
                     <td className="py-2 px-4 font-mono tabular-nums text-slate-500">{act.sequenceNo}</td>
                     <td className="py-2 px-4 font-semibold text-slate-900 whitespace-nowrap">{act.userName} ({act.ucode})</td>
@@ -814,7 +1153,7 @@ export const AuditBackupView: React.FC<AuditBackupViewProps> = ({ onNavigate }) 
                     <td className="py-2 px-4 font-mono text-[11px] text-slate-500">{act.requestId}</td>
                   </tr>
                 ))}
-                {activeActivities.length === 0 && (
+                {filteredActivities.length === 0 && (
                   <tr><td colSpan={6} className="p-6 text-center text-slate-400">No AL_ACTIVITY rows loaded.</td></tr>
                 )}
               </tbody>

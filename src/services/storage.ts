@@ -6,6 +6,8 @@ import {
   SalesReturn, PurchaseReturn, Warehouse, StockTransfer, StockAdjustmentRecord,
   InstallmentCommitment, CashBankBookRow, GeneralLedgerRow, BalanceSheetReport,
   CashFlowReport, BalanceSheetSectionRow, MasterDirectoryType, FormSubmissionRecord, FormSubmissionType,
+  DashboardActivityCategory, DashboardActivityItem, MonthlyDashboardDigest, DailyDashboardTrendPoint,
+  InstallmentAgingBucketItem, InstallmentAgingBreakdown, MonthlyCycleSummaryReport,
 } from '../types/erp';
 import {
   ORG_ID,
@@ -50,15 +52,23 @@ import {
   type CloudCollectionName,
 } from './firestoreSync';
 import {
+  deleteErpStateOnServer,
   deleteFormSubmissionOnServer,
+  fetchErpStateFromServer,
   fetchFormSubmissionsFromServer,
+  idbClearErpStateSnapshot,
   idbDeleteFormSubmission,
   idbGetAllFormSubmissions,
+  idbLoadErpStateSnapshot,
+  idbSaveErpStateSnapshot,
   idbSaveFormSubmission,
+  postErpStateToServer,
   postFormSubmissionToServer,
+  type PersistedErpEnvelope,
 } from './formPersistence';
 import {
   PROVIDED_DWR_BACKUP_DUMP,
+  PROVIDED_DWR_COMPLETE_DUMP,
   fetchOracleMigrationFromServer,
   idbLoadOracleMigrationSnapshot,
   idbSaveOracleMigrationSnapshot,
@@ -334,6 +344,130 @@ export function applyCloudCollectionSnapshot(colName: CloudCollectionName, docs:
   notifySubscribers();
 }
 
+let durableSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let erpHydrationPromise: Promise<void> | null = null;
+
+function isLiveCloudAuthoritative(): boolean {
+  return cloudInitializedFlags.settingsReceived || cloudInitializedFlags.accountsReceived;
+}
+
+function scheduleDurableErpSave(db: ErpDatabase): void {
+  if (typeof window === 'undefined') return;
+  if (isLiveCloudAuthoritative()) return;
+  if (durableSaveTimer) {
+    clearTimeout(durableSaveTimer);
+  }
+  durableSaveTimer = setTimeout(() => {
+    durableSaveTimer = null;
+    if (isLiveCloudAuthoritative()) return;
+    const envelope: PersistedErpEnvelope = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      data: {
+        settings: db.settings,
+        customers: db.customers,
+        suppliers: db.suppliers,
+        employees: db.employees,
+        attendance: db.attendance,
+        visitors: db.visitors,
+        products: db.products,
+        warehouses: db.warehouses,
+        stockTransfers: db.stockTransfers,
+        stockAdjustments: db.stockAdjustments,
+        purchases: db.purchases,
+        sales: db.sales,
+        salesReturns: db.salesReturns,
+        purchaseReturns: db.purchaseReturns,
+        installments: db.installments,
+        installmentCommitments: db.installmentCommitments,
+        accounts: db.accounts,
+        vouchers: db.vouchers,
+        cheques: db.cheques,
+        targets: db.targets,
+        auditLogs: db.auditLogs,
+        tasks: db.tasks,
+        backups: db.backups,
+        formSubmissions: db.formSubmissions,
+      },
+    };
+    void idbSaveErpStateSnapshot(envelope);
+    void postErpStateToServer(envelope);
+  }, 150);
+}
+
+export async function hydrateErpDatabaseFromStorage(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (isLiveCloudAuthoritative()) return;
+  if (erpHydrationPromise) return erpHydrationPromise;
+
+  erpHydrationPromise = (async () => {
+    const [idbEnv, serverEnv] = await Promise.all([
+      idbLoadErpStateSnapshot().catch(() => null),
+      fetchErpStateFromServer().catch(() => null),
+    ]);
+    if (isLiveCloudAuthoritative()) return;
+
+    const candidates = [idbEnv, serverEnv].filter((x): x is PersistedErpEnvelope => Boolean(x && x.data));
+    if (candidates.length === 0) return;
+
+    candidates.sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0));
+    const chosen = candidates[0].data;
+    const db = getDatabase();
+
+    const arrayKeys: (keyof ErpDatabase)[] = [
+      'customers', 'suppliers', 'employees', 'attendance', 'visitors',
+      'products', 'warehouses', 'stockTransfers', 'stockAdjustments',
+      'purchases', 'purchaseReturns', 'sales', 'salesReturns',
+      'installments', 'installmentCommitments', 'vouchers', 'cheques',
+      'targets', 'tasks', 'auditLogs', 'backups', 'formSubmissions',
+    ];
+
+    let changed = false;
+    for (const key of arrayKeys) {
+      const incoming = Array.isArray(chosen[key]) ? chosen[key] : [];
+      if (incoming.length === 0) continue;
+      const current: any[] = Array.isArray((db as any)[key]) ? [...(db as any)[key]] : [];
+      const byId = new Map<string, any>();
+      for (const item of incoming) {
+        if (item?.id) byId.set(String(item.id), item);
+      }
+      for (const item of current) {
+        if (item?.id) byId.set(String(item.id), item);
+      }
+      (db as any)[key] = Array.from(byId.values());
+      changed = true;
+    }
+
+    if (Array.isArray(chosen.accounts) && chosen.accounts.length > 0) {
+      const hasInMemoryBalance = db.accounts.some(a => Math.abs(a.currentBalance) > 0.001);
+      if (!hasInMemoryBalance) {
+        const mergedAccs = [...chosen.accounts];
+        for (const defAcc of initialChartOfAccounts) {
+          if (!mergedAccs.some((a: any) => a.id === defAcc.id)) {
+            mergedAccs.push({ ...defAcc, currentBalance: 0 });
+          }
+        }
+        db.accounts = mergedAccs;
+        changed = true;
+      }
+    }
+
+    if (chosen.settings && typeof chosen.settings === 'object') {
+      db.settings = { ...db.settings, ...chosen.settings };
+      changed = true;
+    }
+
+    if (changed) {
+      dbCache = db;
+      notifySubscribers();
+    }
+  })().finally(() => {
+    erpHydrationPromise = null;
+  });
+
+  return erpHydrationPromise;
+}
+
 function getDatabase(): ErpDatabase {
   if (dbCache) return dbCache;
   dbCache = buildEmptyProductionDatabase();
@@ -342,6 +476,7 @@ function getDatabase(): ErpDatabase {
 
 function saveDatabase(db: ErpDatabase): void {
   dbCache = db;
+  scheduleDurableErpSave(db);
   notifySubscribers();
 }
 
@@ -3795,6 +3930,14 @@ export function importDatabaseJSON(jsonStr: string, options: { overwriteNewer?: 
 
 export function resetToDefaultData(): void {
   clearToProductionEmpty();
+  if (typeof window !== 'undefined' && !isLiveCloudAuthoritative()) {
+    if (durableSaveTimer) {
+      clearTimeout(durableSaveTimer);
+      durableSaveTimer = null;
+    }
+    void idbClearErpStateSnapshot();
+    void deleteErpStateOnServer();
+  }
   logAuditAction('Backup', 'Database Reset', 'Reset workspace database');
   notifySubscribers();
 }
@@ -4695,12 +4838,333 @@ export function ingestOracleDumpMigration(
     }
   }
 
+  const addMonthsIso = (baseIso: string, monthsToAdd: number): string => {
+    const parsedDt = new Date(`${(baseIso || new Date().toISOString().slice(0, 10)).slice(0, 10)}T00:00:00Z`);
+    if (Number.isNaN(parsedDt.getTime())) {
+      const nowDt = new Date();
+      nowDt.setUTCMonth(nowDt.getUTCMonth() + monthsToAdd);
+      return nowDt.toISOString().slice(0, 10);
+    }
+    parsedDt.setUTCMonth(parsedDt.getUTCMonth() + monthsToAdd);
+    return parsedDt.toISOString().slice(0, 10);
+  };
+
+  // 12B. Ingest AL_CHANGES XML FORM rows -> Customers + InstallmentAccounts + Schedule (linked DEBITs) + Commitments + Vouchers + FormSubmissions
+  const activeDebitsByAcno = new Map<string, ParsedOracleDump['alChanges']['debits']>();
+  for (const deb of parsed.alChanges.debits) {
+    if (!deb.netActive || !deb.acno) continue;
+    const list = activeDebitsByAcno.get(deb.acno) || [];
+    list.push(deb);
+    activeDebitsByAcno.set(deb.acno, list);
+  }
+  for (const [k, list] of activeDebitsByAcno.entries()) {
+    list.sort((a, b) => a.dudate.localeCompare(b.dudate));
+    activeDebitsByAcno.set(k, list);
+  }
+
+  for (const form of parsed.alChanges.forms) {
+    const custId = sanitizeDocId(`CUST-DWR-FORM-${form.acno}`);
+    const instId = sanitizeDocId(`INST-DWR-${form.acno}`);
+    const startDate = (form.date1 || baseAuditTs.slice(0, 10)).slice(0, 10);
+    const firstDue = (form.duedate || startDate).slice(0, 10);
+    const cashPrice = roundMoney(Math.max(0, form.total || 0));
+    const downPayment = roundMoney(Math.min(cashPrice, Math.max(0, form.advance || 0)));
+    const financed = roundMoney(Math.max(0, cashPrice - downPayment));
+    const tenure = Math.max(1, Math.min(60, Math.round(form.noOfMonth || 1)));
+    const monthlyInstallment = roundMoney(financed / tenure);
+    const safePhone = (form.cmobile || '0300-0000000').slice(0, 40);
+
+    if (!db.customers.some(c => c.id === custId)) {
+      const cust: Customer & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
+        id: custId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        name: form.cname.slice(0, 160),
+        fatherName: (form.cfname || '').slice(0, 160),
+        phone: safePhone,
+        cnic: (form.cnewnic || '').slice(0, 32),
+        address: (form.cresadd || 'Migrated from DWR').slice(0, 300),
+        city: db.settings.city || 'Karachi',
+        locationSector: (form.typeForm || '').slice(0, 120),
+        subArea: (form.sector || '').slice(0, 120),
+        openingBalance: 0,
+        currentBalance: financed,
+        creditLimit: Math.max(500000, cashPrice),
+        customerType: 'Installment',
+        createdAt: startDate,
+        notes: `DWR Form ${form.acno}${form.oldAcc ? ` (Old A/C: ${form.oldAcc})` : ''} | Ref: ${form.refName || 'N/A'}`.slice(0, 500),
+        updatedAt: nowIso,
+      };
+      db.customers.unshift(cust);
+      batchOps.push({ collection: 'customers', id: cust.id, data: cust });
+    }
+
+    if (!db.installments.some(a => a.id === instId || a.accountNumber === form.acno)) {
+      const matchedDebits = activeDebitsByAcno.get(form.acno) || [];
+      let schedule: InstallmentAccount['schedule'] = [];
+      if (matchedDebits.length > 0 && matchedDebits.length <= 60) {
+        schedule = matchedDebits.map((deb, idx) => {
+          const amt = roundMoney(deb.monthly || monthlyInstallment);
+          return {
+            installmentNumber: idx + 1,
+            dueDate: deb.dudate || addMonthsIso(firstDue, idx + 1),
+            principalAmount: amt,
+            markupAmount: 0,
+            totalDue: amt,
+            paidAmount: 0,
+            remainingAmount: amt,
+            status: 'Upcoming' as const,
+          };
+        });
+      } else {
+        for (let m = 0; m < tenure; m++) {
+          const dueAmt = m === tenure - 1
+            ? roundMoney(Math.max(0, financed - monthlyInstallment * (tenure - 1)))
+            : monthlyInstallment;
+          schedule.push({
+            installmentNumber: m + 1,
+            dueDate: addMonthsIso(firstDue, m + 1),
+            principalAmount: dueAmt,
+            markupAmount: 0,
+            totalDue: dueAmt,
+            paidAmount: 0,
+            remainingAmount: dueAmt,
+            status: 'Upcoming' as const,
+          });
+        }
+      }
+
+      const acc: InstallmentAccount & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
+        id: instId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        accountNumber: form.acno.slice(0, 64),
+        customerId: custId,
+        customerName: form.cname.slice(0, 160),
+        customerFatherName: (form.cfname || '').slice(0, 160),
+        customerPhone: safePhone,
+        customerCnic: (form.cnewnic || '').slice(0, 32),
+        customerAddress: (form.cresadd || 'Migrated from DWR').slice(0, 300),
+        productId: 'PRD-DWR-MIGRATED',
+        productName: (form.mixItem || 'DWR Appliance').slice(0, 200),
+        productModel: (form.typeForm || 'DWR').slice(0, 80),
+        salesInvoiceNo: form.acno.slice(0, 64),
+        cashPrice,
+        installmentPrice: cashPrice,
+        downPayment,
+        financedAmount: financed,
+        markupPercentage: 0,
+        markupAmount: 0,
+        totalFinancedPayable: financed,
+        totalPayableWithDown: cashPrice,
+        durationMonths: tenure,
+        monthlyInstallment,
+        startDate,
+        firstDueDate: firstDue,
+        ...(form.g1Name ? { guarantor1Name: form.g1Name.slice(0, 120) } : {}),
+        ...(form.g1Fname ? { guarantor1FatherName: form.g1Fname.slice(0, 120) } : {}),
+        ...(form.g1Phres ? { guarantor1Phone: form.g1Phres.slice(0, 40) } : {}),
+        ...(form.g1Nic ? { guarantor1Cnic: form.g1Nic.slice(0, 32) } : {}),
+        ...(form.g1Prof ? { guarantor1Relation: form.g1Prof.slice(0, 60) } : {}),
+        ...(form.g1Resadd ? { guarantor1Address: form.g1Resadd.slice(0, 300) } : {}),
+        ...(form.g2Name ? { guarantor2Name: form.g2Name.slice(0, 120) } : {}),
+        ...(form.g2Fname ? { guarantor2FatherName: form.g2Fname.slice(0, 120) } : {}),
+        ...(form.g2Phoff ? { guarantor2Phone: form.g2Phoff.slice(0, 40) } : {}),
+        ...(form.g2Nic ? { guarantor2Cnic: form.g2Nic.slice(0, 32) } : {}),
+        ...(form.g2Resadd ? { guarantor2Address: form.g2Resadd.slice(0, 300) } : {}),
+        locationSector: (form.typeForm || '').slice(0, 120),
+        subArea: (form.sector || '').slice(0, 120),
+        referenceName: (form.refName || '').slice(0, 120),
+        recoveryOfficerId: uid,
+        recoveryOfficerName: (form.userName || 'ADMIN-1').slice(0, 120),
+        totalReceived: downPayment,
+        remainingBalance: financed,
+        status: financed === 0 ? 'Completed' : 'Active',
+        schedule,
+        notes: `DWR Form ${form.acno}${form.oldAcc ? ` | Old A/C: ${form.oldAcc}` : ''} | Orig Tenure: ${form.noOfMonth}m${form.commitment ? ` | Commitment: ${form.commitment}` : ''}`.slice(0, 500),
+        updatedAt: nowIso,
+      };
+      db.installments.unshift(acc);
+      batchOps.push({ collection: 'installments', id: acc.id, data: acc });
+
+      if (cashPrice > 0) {
+        const instVch = {
+          ...buildInstallmentCreationVoucher(acc, acc.recoveryOfficerName, uid),
+          date: startDate,
+          orgId: ORG_ID,
+        };
+        if (!db.vouchers.some(v => v.id === instVch.id)) {
+          db.accounts = applyVoucherToAccounts(db.accounts, instVch.entries);
+          db.vouchers.unshift(instVch);
+          batchOps.push({ collection: 'vouchers', id: instVch.id, data: instVch });
+        }
+      }
+
+      if (form.commitment) {
+        const comId = sanitizeDocId(`COM-DWR-FORM-${form.acno}`);
+        if (!db.installmentCommitments.some(c => c.id === comId)) {
+          const commitment: InstallmentCommitment = {
+            id: comId,
+            orgId: ORG_ID,
+            createdByUid: uid,
+            installmentAccountId: acc.id,
+            accountNumber: acc.accountNumber,
+            customerId: custId,
+            customerName: acc.customerName,
+            customerPhone: safePhone,
+            commitmentDate: firstDue,
+            promisedAmount: financed,
+            status: 'Pending',
+            officerName: acc.recoveryOfficerName,
+            remarks: form.commitment.slice(0, 500),
+            createdAt: nowIso,
+          };
+          db.installmentCommitments.unshift(commitment);
+          batchOps.push({ collection: 'installmentCommitments', id: commitment.id, data: commitment });
+        }
+      }
+
+      const frmId = sanitizeDocId(`FRM-DWR-FORM-${form.acno}`);
+      if (!db.formSubmissions.some(f => f.id === frmId)) {
+        const frm: FormSubmissionRecord = {
+          id: frmId,
+          orgId: ORG_ID,
+          createdByUid: uid,
+          formType: 'Installment',
+          refNumber: acc.accountNumber,
+          date: startDate,
+          monthKey: resolveMonthKey(startDate),
+          submittedAt: nowIso,
+          updatedAt: nowIso,
+          completionStatus: 'Complete',
+          missingFields: [],
+          customerName: acc.customerName,
+          customerPhone: safePhone,
+          productSummary: acc.productName,
+          itemCount: 1,
+          totalAmount: cashPrice,
+          paidAmount: downPayment,
+          balanceAmount: financed,
+          paymentMethod: 'Cash',
+          linkedRecordId: acc.id,
+          createdBy: acc.recoveryOfficerName,
+        };
+        db.formSubmissions.unshift(frm);
+        batchOps.push({ collection: 'formSubmissions', id: frm.id, data: frm });
+      }
+    }
+  }
+
+  // 12C. Ingest AL_CHANGES XML SLIP_DTL recovery slips -> Customers + Opening Balance JV + Receive Vouchers
+  const slipsByAcno = new Map<string, ParsedOracleDump['alChanges']['recoverySlips']>();
+  for (const slip of parsed.alChanges.recoverySlips) {
+    if (!slip.acno) continue;
+    const arr = slipsByAcno.get(slip.acno) || [];
+    arr.push(slip);
+    slipsByAcno.set(slip.acno, arr);
+  }
+
+  for (const [acno, group] of slipsByAcno.entries()) {
+    const primary = group[0];
+    const custId = sanitizeDocId(`CUST-DWR-SLIP-${acno}`);
+    const totalSlipAmount = roundMoney(group.reduce((s, r) => s + roundMoney(Math.max(0, r.amount || 0)), 0));
+    const createdDate = (primary.date1 || baseAuditTs.slice(0, 10)).slice(0, 10);
+
+    if (!db.customers.some(c => c.id === custId)) {
+      const cust: Customer & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
+        id: custId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        name: primary.cname.slice(0, 160),
+        phone: '0300-0000000',
+        cnic: '',
+        address: (primary.address || 'Migrated from DWR').slice(0, 300),
+        city: db.settings.city || 'Karachi',
+        openingBalance: totalSlipAmount,
+        currentBalance: 0,
+        creditLimit: Math.max(100000, totalSlipAmount),
+        customerType: 'Installment',
+        createdAt: createdDate,
+        notes: `DWR A/C ${acno} | Collector: ${primary.refRcv || 'N/A'} | ${primary.remarks || ''}`.slice(0, 500),
+        updatedAt: nowIso,
+      };
+      db.customers.unshift(cust);
+      batchOps.push({ collection: 'customers', id: cust.id, data: cust });
+
+      if (totalSlipAmount > 0) {
+        const opVchId = sanitizeDocId(`VCH-OP-DWR-SLIP-${acno}`);
+        if (!db.vouchers.some(v => v.id === opVchId)) {
+          const opVch: Voucher & { orgId?: string; createdByUid?: string } = {
+            id: opVchId,
+            orgId: ORG_ID,
+            createdByUid: uid,
+            voucherNumber: `OP-${acno}`.slice(0, 64),
+            voucherType: 'Journal Voucher',
+            date: createdDate,
+            partyType: 'Customer',
+            partyId: custId,
+            partyName: cust.name,
+            amount: totalSlipAmount,
+            entries: [
+              { accountId: ACCOUNT_IDS.INSTALLMENT_RECEIVABLE, accountName: 'Installment Receivables Portfolio', debit: totalSlipAmount, credit: 0 },
+              { accountId: ACCOUNT_IDS.RETAINED_EARNINGS, accountName: 'Retained Earnings', debit: 0, credit: totalSlipAmount },
+            ],
+            narration: `DWR prior installment receivable for A/C ${acno} (${cust.name})`.slice(0, 500),
+            createdBy: 'Oracle DWR Migration',
+            status: 'Posted',
+            sourceRef: `REV-${custId}`,
+          };
+          db.accounts = applyVoucherToAccounts(db.accounts, opVch.entries);
+          db.vouchers.unshift(opVch);
+          batchOps.push({ collection: 'vouchers', id: opVch.id, data: opVch });
+        }
+      }
+    }
+
+    for (const slip of group) {
+      const amt = roundMoney(Math.max(0, slip.amount || 0));
+      const vchId = sanitizeDocId(`VCH-DWR-SLIP-${slip.slip}-${slip.srno}`);
+      if (!db.vouchers.some(v => v.id === vchId)) {
+        const slipDate = (slip.date1 || createdDate).slice(0, 10);
+        const rcvVch: Voucher & { orgId?: string; createdByUid?: string } = {
+          id: vchId,
+          orgId: ORG_ID,
+          createdByUid: uid,
+          voucherNumber: `SLIP-${slip.slip}`.slice(0, 64),
+          voucherType: 'Receive Voucher',
+          date: slipDate,
+          partyType: 'Customer',
+          partyId: custId,
+          partyName: slip.cname.slice(0, 180),
+          amount: amt,
+          paymentMethod: 'Cash',
+          entries: [
+            { accountId: ACCOUNT_IDS.CASH, accountName: 'Cash in Hand (Showroom Drawer)', debit: amt, credit: 0 },
+            { accountId: ACCOUNT_IDS.INSTALLMENT_RECEIVABLE, accountName: 'Installment Receivables Portfolio', debit: 0, credit: amt },
+          ],
+          narration: `DWR Recovery Slip #${slip.slip} (A/C ${acno}, SR#${slip.srno}) | Collector: ${slip.refRcv || 'N/A'} | ${slip.remarks || 'Recovery'}`.slice(0, 500),
+          createdBy: (slip.userName || 'ADMIN-1').slice(0, 120),
+          status: 'Posted',
+          sourceRef: sanitizeDocId(`DWR-SLIP-${slip.srno}`),
+        };
+        db.accounts = applyVoucherToAccounts(db.accounts, rcvVch.entries);
+        db.vouchers.unshift(rcvVch);
+        batchOps.push({ collection: 'vouchers', id: rcvVch.id, data: rcvVch });
+      }
+    }
+  }
+
+  const hasDec18ExtendedData =
+    parsed.auditTables.length > 0 || parsed.alChanges.rawChangeCount > 0 || parsed.activities.length >= 89;
+
   const snapshot: OracleMigrationSnapshot = {
     version: 1,
+    datasetVersion: hasDec18ExtendedData ? 2 : 1,
     sourceName: options.sourceName || parsed.metadata.dumpPath || 'wr_backup_final_02122026.dmp',
     migratedAt: nowIso,
     metadata: parsed.metadata,
     sequences: parsed.sequences,
+    auditTables: parsed.auditTables,
     operators: parsed.operators,
     moduleCatalog: parsed.moduleCatalog,
     counts: {
@@ -4708,6 +5172,7 @@ export function ingestOracleDumpMigration(
       operators: parsed.operators.length,
       activities: parsed.activities.length,
       modules: parsed.moduleCatalog.length,
+      auditTables: parsed.auditTables.length,
       dealers: parsed.sqlRecords.dealers.length,
       customers: parsed.sqlRecords.customers.length,
       items: parsed.sqlRecords.items.length,
@@ -4717,8 +5182,12 @@ export function ingestOracleDumpMigration(
       commitments: parsed.sqlRecords.commitments.length,
       vouchers: parsed.sqlRecords.vouchers.length,
       targets: parsed.sqlRecords.targets.length,
+      forms: parsed.alChanges.forms.length,
+      debits: parsed.alChanges.debits.length,
+      recoverySlips: parsed.alChanges.recoverySlips.length,
     },
     activities: parsed.activities,
+    alChanges: parsed.alChanges,
   };
 
   oracleMigrationSnapshot = snapshot;
@@ -4729,7 +5198,7 @@ export function ingestOracleDumpMigration(
     logAuditAction(
       'Migration',
       'Oracle Dump (.dmp) Ingested',
-      `Ingested ${parsed.metadata.schema} dump (${snapshot.sourceName}): ${parsed.sequences.length} sequences, ${parsed.operators.length} operators, ${parsed.activities.length} AL_ACTIVITY rows.`,
+      `Ingested ${parsed.metadata.schema} dump (${snapshot.sourceName}): ${parsed.sequences.length} sequences, ${parsed.operators.length} operators, ${parsed.activities.length} AL_ACTIVITY rows, ${parsed.auditTables.length} audit tables, ${parsed.alChanges.rawChangeCount} AL_CHANGES XML rows.`,
       sanitizeDocId(`MIG-${parsed.metadata.schema}-${parsed.metadata.instScn}`)
     );
   }
@@ -4753,9 +5222,15 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
     ]);
 
     const chosen = serverSnap || idbSnap;
-    if (!chosen) {
-      // Auto-ingest the user's provided DWR backup dump on showroom startup so legacy records are immediately ready
-      return ingestOracleDumpMigration(PROVIDED_DWR_BACKUP_DUMP, {
+    const needsDec18Upgrade =
+      !chosen ||
+      (chosen.datasetVersion || 1) < 2 ||
+      !chosen.auditTables?.length ||
+      !chosen.alChanges?.rawChangeCount;
+
+    if (needsDec18Upgrade) {
+      // Auto-ingest the complete DWR backup dump (89 AL_ACTIVITY, 102 AL_AUDIT_SETUP, 88 AL_CHANGES XML)
+      return ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
         sourceName: 'wr_backup_final_02122026.dmp',
         persistRemote: true,
         logMigrationAudit: true,
@@ -4821,6 +5296,34 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
 
     if (rehydratedLogs.length > 0) {
       db.auditLogs = [...rehydratedLogs, ...db.auditLogs].slice(0, 1000);
+    }
+
+    // Ensure AL_CHANGES forms/slips are also present in active ERP storage (idempotent)
+    if (
+      chosen.alChanges &&
+      (chosen.alChanges.forms.some(f => !db.installments.some(a => a.accountNumber === f.acno)) ||
+        chosen.alChanges.recoverySlips.some(s => !db.vouchers.some(v => v.id === sanitizeDocId(`VCH-DWR-SLIP-${s.slip}-${s.srno}`))))
+    ) {
+      ingestOracleDumpMigration(
+        {
+          metadata: chosen.metadata,
+          sequences: chosen.sequences,
+          tables: [],
+          auditTables: chosen.auditTables || [],
+          operators: chosen.operators,
+          activities: chosen.activities,
+          moduleCatalog: chosen.moduleCatalog,
+          sqlRecords: {
+            dealers: [], customers: [], items: [], cashSales: [], creditSales: [],
+            purchaseReturns: [], installments: [], commitments: [], vouchers: [], targets: [],
+          },
+          alChanges: chosen.alChanges,
+          byteLength: 0,
+          lineCount: 0,
+          parsedAt: chosen.migratedAt,
+        },
+        { sourceName: chosen.sourceName, persistRemote: false, logMigrationAudit: false }
+      );
     }
 
     if (!idbSnap) {
@@ -4889,6 +5392,10 @@ export interface ErpAuditReport {
     operatorsVerified: number;
     activitiesInAuditLog: number;
     modulesReady: number;
+    auditTablesVerified?: number;
+    formsIngested?: number;
+    recoverySlipsIngested?: number;
+    debitsTracked?: number;
   };
   discrepancies: AuditDiscrepancy[];
 }
@@ -5136,6 +5643,38 @@ export function runComprehensiveErpAuditCheck(): ErpAuditReport {
     }
   }
 
+  const formsIngested = (mig?.alChanges?.forms || []).filter(f =>
+    db.installments.some(a => a.accountNumber === f.acno)
+  ).length;
+  const recoverySlipsIngested = (mig?.alChanges?.recoverySlips || []).filter(s =>
+    db.vouchers.some(v => v.id === sanitizeDocId(`VCH-DWR-SLIP-${s.slip}-${s.srno}`))
+  ).length;
+  const debitsTracked = mig?.alChanges?.debits.length || 0;
+  const auditTablesVerified = mig?.auditTables?.length || 0;
+
+  if (mig?.alChanges && formsIngested < mig.alChanges.forms.length) {
+    discrepancies.push({
+      area: 'Oracle Migration',
+      recordId: 'AL_CHANGES_FORM',
+      label: 'DWR FORM Accounts',
+      expected: mig.alChanges.forms.length,
+      actual: formsIngested,
+      difference: mig.alChanges.forms.length - formsIngested,
+      message: `${mig.alChanges.forms.length - formsIngested} DWR FORM installment record(s) missing from active Installments.`,
+    });
+  }
+  if (mig?.alChanges && recoverySlipsIngested < mig.alChanges.recoverySlips.length) {
+    discrepancies.push({
+      area: 'Oracle Migration',
+      recordId: 'AL_CHANGES_SLIP_DTL',
+      label: 'DWR SLIP_DTL Recovery Slips',
+      expected: mig.alChanges.recoverySlips.length,
+      actual: recoverySlipsIngested,
+      difference: mig.alChanges.recoverySlips.length - recoverySlipsIngested,
+      message: `${mig.alChanges.recoverySlips.length - recoverySlipsIngested} DWR recovery slip(s) missing from active Vouchers.`,
+    });
+  }
+
   const totalChecks =
     db.products.length +
     db.purchases.length +
@@ -5191,10 +5730,1062 @@ export function runComprehensiveErpAuditCheck(): ErpAuditReport {
       operatorsVerified,
       activitiesInAuditLog,
       modulesReady,
+      auditTablesVerified,
+      formsIngested,
+      recoverySlipsIngested,
+      debitsTracked,
     },
     discrepancies,
   };
 }
+
+// ---------------- FULL-MONTH DASHBOARD DIGEST & ACTIVITY STREAM ----------------
+
+export function getCurrentCalendarMonthKey(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 7);
+}
+
+function extractMonthKeyFromDate(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (/^\d{4}-\d{2}/.test(clean)) {
+    return clean.slice(0, 7);
+  }
+  return '';
+}
+
+function extractDatePart(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(clean)) {
+    return clean.slice(0, 10);
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getAvailableDashboardMonths(now: Date = new Date()): string[] {
+  const db = getDatabase();
+  const months = new Set<string>([getCurrentCalendarMonthKey(now)]);
+  const collect = (raw?: string) => {
+    const mk = extractMonthKeyFromDate(raw);
+    if (mk) months.add(mk);
+  };
+
+  (db.sales || []).forEach(s => collect(s.date));
+  (db.salesReturns || []).forEach(r => collect(r.date));
+  (db.purchases || []).forEach(p => collect(p.date));
+  (db.purchaseReturns || []).forEach(r => collect(r.date));
+  (db.installments || []).forEach(i => collect(i.startDate));
+  (db.vouchers || []).forEach(v => collect(v.date));
+  (db.cheques || []).forEach(c => collect(c.issueDate || c.chequeDate));
+  (db.stockAdjustments || []).forEach(a => collect(a.date));
+  (db.stockTransfers || []).forEach(t => collect(t.date));
+  (db.attendance || []).forEach(a => collect(a.date));
+  (db.visitors || []).forEach(v => collect(v.entryDate));
+  (db.auditLogs || []).forEach(l => collect(l.timestamp));
+  (db.formSubmissions || []).forEach(f => collect(f.monthKey || f.date));
+
+  return Array.from(months).sort((a, b) => b.localeCompare(a));
+}
+
+const DUPLICATE_AUDIT_ACTIONS = new Set<string>([
+  'Post Sales Invoice',
+  'Create Purchase Invoice',
+  'Process Purchase Return',
+  'Process Sales Return',
+  'New Installment Account',
+  'Receive Installment',
+  'Receive Khata Payment',
+  'Daily Shop Expense',
+  'Post Voucher',
+  'Stock Adjustment',
+  'Damaged Stock Entry',
+  'Stock Transfer',
+  'New Cheque',
+  'Update Cheque',
+  'Clear Cheque',
+  'Bounce Cheque',
+  'Complete Sale Invoice Saved',
+  'Partial Sale Invoice Saved',
+  'Complete Wholesale Saved',
+  'Partial Wholesale Saved',
+  'Complete Installment Saved',
+  'Partial Installment Saved',
+]);
+
+function mapAuditModuleToDashboardCategory(mod: string): {
+  category: DashboardActivityCategory;
+  targetModule: string;
+} {
+  const lower = String(mod || '').toLowerCase();
+  if (lower.includes('sale') || lower.includes('pos')) {
+    return { category: 'Sales & Wholesale', targetModule: 'pos' };
+  }
+  if (lower.includes('purchase') || lower.includes('supplier')) {
+    return { category: 'Purchases & Vendors', targetModule: lower.includes('supplier') ? 'suppliers' : 'purchases' };
+  }
+  if (lower.includes('installment') || lower.includes('recovery') || lower.includes('khata') || lower.includes('customer')) {
+    return { category: 'Installments & Recovery', targetModule: lower.includes('customer') || lower.includes('khata') ? 'customers' : 'installments' };
+  }
+  if (lower.includes('accounting') || lower.includes('cheque') || lower.includes('employee')) {
+    return { category: 'Cash & Expenses', targetModule: lower.includes('cheque') ? 'cheques' : lower.includes('employee') ? 'attendance' : 'accounting' };
+  }
+  if (lower.includes('inventory')) {
+    return { category: 'Catalog & Stock', targetModule: 'inventory' };
+  }
+  if (lower.includes('visitor')) return { category: 'System & Other', targetModule: 'visitors' };
+  if (lower.includes('attendance')) return { category: 'System & Other', targetModule: 'attendance' };
+  if (lower.includes('task')) return { category: 'System & Other', targetModule: 'tasks' };
+  if (lower.includes('setting')) return { category: 'System & Other', targetModule: 'settings' };
+  if (lower.includes('backup') || lower.includes('migration')) return { category: 'System & Other', targetModule: 'audit' };
+  return { category: 'System & Other', targetModule: 'audit' };
+}
+
+export function getMonthlyDashboardDigest(monthKey: string): MonthlyDashboardDigest {
+  const db = getDatabase();
+  const scope = (monthKey || getCurrentCalendarMonthKey()).trim();
+  const inScope = (raw?: string): boolean => {
+    if (!scope || scope === 'all') return true;
+    return extractMonthKeyFromDate(raw) === scope;
+  };
+
+  let cashSalesCount = 0;
+  let cashSalesTotal = 0;
+  let cashSalesPaid = 0;
+  let wholesaleCount = 0;
+  let wholesaleTotal = 0;
+  let wholesalePaid = 0;
+  let wholesaleCredit = 0;
+  let salesReturnsCount = 0;
+  let salesReturnsTotal = 0;
+  let purchasesCount = 0;
+  let purchasesTotal = 0;
+  let purchasesPaid = 0;
+  let purchasesCredit = 0;
+  let purchaseReturnsCount = 0;
+  let purchaseReturnsTotal = 0;
+  let installmentsCreatedCount = 0;
+  let installmentsTotalValue = 0;
+  let installmentsDownPayment = 0;
+  let installmentRecoveryCount = 0;
+  let installmentRecoveryTotal = 0;
+  let khataWasooliCount = 0;
+  let khataWasooliTotal = 0;
+  let vendorPaymentsCount = 0;
+  let vendorPaymentsTotal = 0;
+  let dailyExpensesCount = 0;
+  let dailyExpensesTotal = 0;
+  let catalogChangesCount = 0;
+  let stockMovementsCount = 0;
+  let formsCount = 0;
+  let partialFormsCount = 0;
+  let completeFormsCount = 0;
+
+  const activities: DashboardActivityItem[] = [];
+
+  // 1. Sales Invoices (Cash & Wholesale)
+  for (const s of db.sales || []) {
+    if (!inScope(s.date)) continue;
+    const isWholesale = s.saleType === 'Wholesale' || s.saleType === 'Credit';
+    if (isWholesale) {
+      wholesaleCount += 1;
+      wholesaleTotal = roundMoney(wholesaleTotal + (s.grandTotal || 0));
+      wholesalePaid = roundMoney(wholesalePaid + (s.paidAmount || 0));
+      wholesaleCredit = roundMoney(wholesaleCredit + (s.remainingBalance || 0));
+    } else {
+      cashSalesCount += 1;
+      cashSalesTotal = roundMoney(cashSalesTotal + (s.grandTotal || 0));
+      cashSalesPaid = roundMoney(cashSalesPaid + (s.paidAmount || 0));
+    }
+    const itemSummary = (s.items || []).map(i => `${i.productName} x${i.quantity}`).join(', ') || 'Sale Items';
+    activities.push({
+      id: `ACT-SALE-${s.id}`,
+      date: s.date,
+      timestamp: `${s.date} 23:59:00`,
+      monthKey: extractMonthKeyFromDate(s.date) || scope,
+      category: 'Sales & Wholesale',
+      badgeLabel: isWholesale ? 'Wholesale Sale' : 'Cash Sale',
+      targetModule: 'pos',
+      refNumber: s.invoiceNumber,
+      title: isWholesale ? `Wholesale Invoice #${s.invoiceNumber}` : `Cash Invoice #${s.invoiceNumber}`,
+      partyOrItem: `${s.customerName} — ${itemSummary}`,
+      details: `Paid ₨ ${(s.paidAmount || 0).toLocaleString()} • Balance ₨ ${(s.remainingBalance || 0).toLocaleString()} (${s.paymentMethod})`,
+      amount: roundMoney(s.grandTotal || 0),
+      direction: 'in',
+      actor: s.salesPerson || 'Showroom User',
+    });
+  }
+
+  // 2. Sales Returns
+  for (const r of db.salesReturns || []) {
+    if (!inScope(r.date)) continue;
+    salesReturnsCount += 1;
+    salesReturnsTotal = roundMoney(salesReturnsTotal + (r.grandTotal || 0));
+    activities.push({
+      id: `ACT-SRET-${r.id}`,
+      date: r.date,
+      timestamp: `${r.date} 23:58:00`,
+      monthKey: extractMonthKeyFromDate(r.date) || scope,
+      category: 'Sales & Wholesale',
+      badgeLabel: 'Sale Return',
+      targetModule: 'pos',
+      refNumber: r.returnNumber,
+      title: `Sales Return #${r.returnNumber}`,
+      partyOrItem: `${r.customerName} (Inv #${r.originalInvoiceNo})`,
+      details: `Refund: ${r.refundMethod}${r.remarks ? ` • ${r.remarks}` : ''}`,
+      amount: roundMoney(r.grandTotal || 0),
+      direction: 'out',
+      actor: r.processedBy || 'Showroom User',
+    });
+  }
+
+  // 3. Purchase Invoices
+  for (const p of db.purchases || []) {
+    if (!inScope(p.date)) continue;
+    purchasesCount += 1;
+    purchasesTotal = roundMoney(purchasesTotal + (p.grandTotal || 0));
+    purchasesPaid = roundMoney(purchasesPaid + (p.paidAmount || 0));
+    purchasesCredit = roundMoney(purchasesCredit + (p.remainingBalance || 0));
+    const itemSummary = (p.items || []).map(i => `${i.productName} x${i.quantity}`).join(', ') || 'Stock Purchase';
+    activities.push({
+      id: `ACT-PUR-${p.id}`,
+      date: p.date,
+      timestamp: `${p.date} 23:57:00`,
+      monthKey: extractMonthKeyFromDate(p.date) || scope,
+      category: 'Purchases & Vendors',
+      badgeLabel: 'Purchase Invoice',
+      targetModule: 'purchases',
+      refNumber: p.invoiceNumber,
+      title: `Purchase Invoice #${p.invoiceNumber}`,
+      partyOrItem: `${p.supplierName} — ${itemSummary}`,
+      details: `Paid ₨ ${(p.paidAmount || 0).toLocaleString()} • Credit ₨ ${(p.remainingBalance || 0).toLocaleString()} (${p.paymentMethod})`,
+      amount: roundMoney(p.grandTotal || 0),
+      direction: 'out',
+      actor: p.createdBy || 'Showroom User',
+    });
+  }
+
+  // 4. Purchase Returns
+  for (const pr of db.purchaseReturns || []) {
+    if (!inScope(pr.date)) continue;
+    purchaseReturnsCount += 1;
+    purchaseReturnsTotal = roundMoney(purchaseReturnsTotal + (pr.grandTotal || 0));
+    activities.push({
+      id: `ACT-PRET-${pr.id}`,
+      date: pr.date,
+      timestamp: `${pr.date} 23:56:00`,
+      monthKey: extractMonthKeyFromDate(pr.date) || scope,
+      category: 'Purchases & Vendors',
+      badgeLabel: 'Purchase Return',
+      targetModule: 'purchases',
+      refNumber: pr.returnNumber,
+      title: `Purchase Return #${pr.returnNumber}`,
+      partyOrItem: `${pr.supplierName} (Pur #${pr.originalPurchaseNo})`,
+      details: `${pr.refundMethod}${pr.remarks ? ` • ${pr.remarks}` : ''}`,
+      amount: roundMoney(pr.grandTotal || 0),
+      direction: 'in',
+      actor: pr.processedBy || 'Showroom User',
+    });
+  }
+
+  // 5. Installment Plans Opened
+  for (const inst of db.installments || []) {
+    if (!inScope(inst.startDate)) continue;
+    installmentsCreatedCount += 1;
+    installmentsTotalValue = roundMoney(installmentsTotalValue + (inst.totalPayableWithDown || 0));
+    installmentsDownPayment = roundMoney(installmentsDownPayment + (inst.downPayment || 0));
+    activities.push({
+      id: `ACT-INST-${inst.id}`,
+      date: inst.startDate,
+      timestamp: inst.updatedAt || `${inst.startDate} 23:55:00`,
+      monthKey: extractMonthKeyFromDate(inst.startDate) || scope,
+      category: 'Installments & Recovery',
+      badgeLabel: 'Installment Plan',
+      targetModule: 'installments',
+      refNumber: inst.accountNumber,
+      title: `Installment Plan #${inst.accountNumber}`,
+      partyOrItem: `${inst.customerName} — ${inst.productName}`,
+      details: `Advance ₨ ${(inst.downPayment || 0).toLocaleString()} • Monthly Qist ₨ ${(inst.monthlyInstallment || 0).toLocaleString()} x ${inst.durationMonths}m`,
+      amount: roundMoney(inst.totalPayableWithDown || 0),
+      direction: 'in',
+      actor: inst.recoveryOfficerName || 'Showroom User',
+    });
+  }
+
+  // 6. Vouchers (Qist Recovery, Khata Wasooli, Vendor Payments, Daily Expenses, Employee Khata, Journal/Contra)
+  for (const v of db.vouchers || []) {
+    if (v.status !== 'Posted' || !inScope(v.date)) continue;
+    const isQist =
+      v.voucherType === 'Receive Voucher' &&
+      !v.id.startsWith('VCH-INST-') &&
+      Boolean(
+        v.sourceRef?.startsWith('INST-') ||
+          v.voucherNumber.startsWith('RCT-') ||
+          v.entries?.some(e => e.accountId === ACCOUNT_IDS.INSTALLMENT_RECEIVABLE && e.credit > 0)
+      );
+    const isAutoDocVoucher =
+      Boolean(v.sourceRef) ||
+      ['VCH-SALE-', 'VCH-PUR-', 'VCH-PRTN-', 'VCH-SRTN-', 'VCH-INST-', 'VCH-OP-'].some(prefix =>
+        v.id.startsWith(prefix)
+      ) ||
+      ['SAL-', 'PUR-', 'PRTN-', 'SRTN-', 'INST-'].some(prefix => v.voucherNumber.startsWith(prefix));
+    const isKhataWasooli =
+      v.partyType === 'Customer' && v.voucherType === 'Receive Voucher' && !isQist && !isAutoDocVoucher;
+    const isVendorPay = v.partyType === 'Supplier' && v.voucherType === 'Payment Voucher' && !isAutoDocVoucher;
+    const isDailyExpense = v.voucherNumber.startsWith('EXP-') || v.partyType === 'Expense';
+
+    if (isQist) {
+      installmentRecoveryCount += 1;
+      installmentRecoveryTotal = roundMoney(installmentRecoveryTotal + (v.amount || 0));
+      activities.push({
+        id: `ACT-VOUCH-${v.id}`,
+        date: v.date,
+        timestamp: `${v.date} 23:54:00`,
+        monthKey: extractMonthKeyFromDate(v.date) || scope,
+        category: 'Installments & Recovery',
+        badgeLabel: 'Qist Received',
+        targetModule: 'installments',
+        refNumber: v.voucherNumber,
+        title: `Installment Qist #${v.voucherNumber}`,
+        partyOrItem: v.partyName || 'Installment Customer',
+        details: `${v.narration} (${v.paymentMethod || 'Cash'})`,
+        amount: roundMoney(v.amount || 0),
+        direction: 'in',
+        actor: v.createdBy || 'Showroom User',
+      });
+    } else if (isKhataWasooli) {
+      khataWasooliCount += 1;
+      khataWasooliTotal = roundMoney(khataWasooliTotal + (v.amount || 0));
+      activities.push({
+        id: `ACT-VOUCH-${v.id}`,
+        date: v.date,
+        timestamp: `${v.date} 23:53:00`,
+        monthKey: extractMonthKeyFromDate(v.date) || scope,
+        category: 'Installments & Recovery',
+        badgeLabel: 'Khata Wasooli',
+        targetModule: 'customers',
+        refNumber: v.voucherNumber,
+        title: `Khata Wasooli #${v.voucherNumber}`,
+        partyOrItem: v.partyName || 'Customer / Dealer',
+        details: `${v.narration} (${v.paymentMethod || 'Cash'})`,
+        amount: roundMoney(v.amount || 0),
+        direction: 'in',
+        actor: v.createdBy || 'Showroom User',
+      });
+    } else if (isVendorPay) {
+      vendorPaymentsCount += 1;
+      vendorPaymentsTotal = roundMoney(vendorPaymentsTotal + (v.amount || 0));
+      activities.push({
+        id: `ACT-VOUCH-${v.id}`,
+        date: v.date,
+        timestamp: `${v.date} 23:52:00`,
+        monthKey: extractMonthKeyFromDate(v.date) || scope,
+        category: 'Purchases & Vendors',
+        badgeLabel: 'Vendor Payment',
+        targetModule: 'suppliers',
+        refNumber: v.voucherNumber,
+        title: `Vendor Payment #${v.voucherNumber}`,
+        partyOrItem: v.partyName || 'Vendor / Supplier',
+        details: `${v.narration} (${v.paymentMethod || 'Bank'})`,
+        amount: roundMoney(v.amount || 0),
+        direction: 'out',
+        actor: v.createdBy || 'Showroom User',
+      });
+    } else if (isDailyExpense) {
+      dailyExpensesCount += 1;
+      dailyExpensesTotal = roundMoney(dailyExpensesTotal + (v.amount || 0));
+      activities.push({
+        id: `ACT-VOUCH-${v.id}`,
+        date: v.date,
+        timestamp: `${v.date} 23:51:00`,
+        monthKey: extractMonthKeyFromDate(v.date) || scope,
+        category: 'Cash & Expenses',
+        badgeLabel: 'Daily Expense',
+        targetModule: 'accounting',
+        refNumber: v.voucherNumber,
+        title: `Shop Expense #${v.voucherNumber}`,
+        partyOrItem: v.partyName || 'Daily Shop Expense',
+        details: `${v.narration} (${v.paymentMethod || 'Cash'})`,
+        amount: roundMoney(v.amount || 0),
+        direction: 'out',
+        actor: v.createdBy || 'Showroom User',
+      });
+    } else if (!isAutoDocVoucher) {
+      activities.push({
+        id: `ACT-VOUCH-${v.id}`,
+        date: v.date,
+        timestamp: `${v.date} 23:50:00`,
+        monthKey: extractMonthKeyFromDate(v.date) || scope,
+        category: 'Cash & Expenses',
+        badgeLabel: v.voucherType,
+        targetModule: 'accounting',
+        refNumber: v.voucherNumber,
+        title: `${v.voucherType} #${v.voucherNumber}`,
+        partyOrItem: v.partyName || 'General Ledger',
+        details: v.narration,
+        amount: roundMoney(v.amount || 0),
+        direction: v.voucherType === 'Receive Voucher' ? 'in' : v.voucherType === 'Payment Voucher' ? 'out' : 'neutral',
+        actor: v.createdBy || 'Showroom User',
+      });
+    }
+  }
+
+  // 7. Stock Adjustments & Transfers
+  for (const adj of db.stockAdjustments || []) {
+    if (!inScope(adj.date)) continue;
+    stockMovementsCount += 1;
+    activities.push({
+      id: `ACT-ADJ-${adj.id}`,
+      date: adj.date,
+      timestamp: `${adj.date} 23:45:00`,
+      monthKey: extractMonthKeyFromDate(adj.date) || scope,
+      category: 'Catalog & Stock',
+      badgeLabel: adj.adjustmentType,
+      targetModule: 'inventory',
+      refNumber: adj.id,
+      title: `Stock ${adj.adjustmentType}: ${adj.productName}`,
+      partyOrItem: `${adj.previousQty} → ${adj.newQty} units`,
+      details: adj.reason,
+      amount: 0,
+      direction: 'neutral',
+      actor: adj.adjustedBy || 'Showroom User',
+    });
+  }
+
+  for (const tr of db.stockTransfers || []) {
+    if (!inScope(tr.date)) continue;
+    stockMovementsCount += 1;
+    activities.push({
+      id: `ACT-TRF-${tr.id}`,
+      date: tr.date,
+      timestamp: `${tr.date} 23:44:00`,
+      monthKey: extractMonthKeyFromDate(tr.date) || scope,
+      category: 'Catalog & Stock',
+      badgeLabel: 'Stock Transfer',
+      targetModule: 'inventory',
+      refNumber: tr.transferNumber,
+      title: `Transfer #${tr.transferNumber}: ${tr.productName} x${tr.quantity}`,
+      partyOrItem: `${tr.fromWarehouseName} → ${tr.toWarehouseName}`,
+      details: tr.notes || 'Warehouse stock movement',
+      amount: 0,
+      direction: 'neutral',
+      actor: tr.transferredBy || 'Showroom User',
+    });
+  }
+
+  // 8. Cheques
+  for (const ch of db.cheques || []) {
+    const chDate = ch.issueDate || ch.chequeDate;
+    if (!inScope(chDate)) continue;
+    activities.push({
+      id: `ACT-CHQ-${ch.id}`,
+      date: extractDatePart(chDate),
+      timestamp: `${extractDatePart(chDate)} 23:43:00`,
+      monthKey: extractMonthKeyFromDate(chDate) || scope,
+      category: 'Cash & Expenses',
+      badgeLabel: `Cheque (${ch.status})`,
+      targetModule: 'cheques',
+      refNumber: ch.chequeNumber,
+      title: `${ch.type} Cheque #${ch.chequeNumber}`,
+      partyOrItem: `${ch.partyName} (${ch.bankName})`,
+      details: `Due ${ch.chequeDate} • Status: ${ch.status}`,
+      amount: roundMoney(ch.amount || 0),
+      direction: ch.type === 'Received' ? 'in' : 'out',
+      actor: 'Showroom User',
+    });
+  }
+
+  // 9. Form Submissions (summary counts + Partial/Manual drafts)
+  for (const f of db.formSubmissions || []) {
+    const fMonth = f.monthKey || extractMonthKeyFromDate(f.date);
+    if (scope !== 'all' && fMonth !== scope) continue;
+    formsCount += 1;
+    if (f.completionStatus === 'Partial') partialFormsCount += 1;
+    else completeFormsCount += 1;
+
+    if (f.completionStatus === 'Partial' || !f.linkedRecordId) {
+      activities.push({
+        id: `ACT-FRM-${f.id}`,
+        date: f.date,
+        timestamp: f.submittedAt || `${f.date} 23:42:00`,
+        monthKey: fMonth || scope,
+        category: f.formType === 'Installment' ? 'Installments & Recovery' : 'Sales & Wholesale',
+        badgeLabel: `${f.formType} (${f.completionStatus})`,
+        targetModule: f.formType === 'Installment' ? 'installments' : 'pos',
+        refNumber: f.refNumber,
+        title: `${f.completionStatus} ${f.formType} #${f.refNumber}`,
+        partyOrItem: `${f.customerName} — ${f.productSummary}`,
+        details: f.missingFields.length > 0 ? `Missing: ${f.missingFields.join(', ')}` : (f.notes || 'Saved form entry'),
+        amount: roundMoney(f.totalAmount || 0),
+        direction: 'in',
+        actor: f.createdBy || 'Showroom User',
+      });
+    }
+  }
+
+  // 10. All Remaining Software Activity via Audit Logs (Catalog, Customers, Suppliers, Staff, Visitors, Settings, Backup, etc.)
+  for (const log of db.auditLogs || []) {
+    if (!inScope(log.timestamp)) continue;
+    if (log.module === 'Inventory' && ['Add Product', 'Update Product', 'Delete Product', 'Save Warehouse'].includes(log.action)) {
+      catalogChangesCount += 1;
+    }
+    if (DUPLICATE_AUDIT_ACTIONS.has(log.action)) continue;
+    const mapped = mapAuditModuleToDashboardCategory(log.module);
+    activities.push({
+      id: `ACT-LOG-${log.id}`,
+      date: extractDatePart(log.timestamp),
+      timestamp: log.timestamp,
+      monthKey: extractMonthKeyFromDate(log.timestamp) || scope,
+      category: mapped.category,
+      badgeLabel: log.module,
+      targetModule: mapped.targetModule,
+      refNumber: log.recordId || log.id.slice(-8),
+      title: log.action,
+      partyOrItem: log.module,
+      details: log.details,
+      amount: 0,
+      direction: 'neutral',
+      actor: log.userName || 'System',
+    });
+  }
+
+  activities.sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.date.localeCompare(a.date));
+
+  return {
+    monthKey: scope,
+    summary: {
+      cashSalesCount,
+      cashSalesTotal,
+      cashSalesPaid,
+      wholesaleCount,
+      wholesaleTotal,
+      wholesalePaid,
+      wholesaleCredit,
+      salesReturnsCount,
+      salesReturnsTotal,
+      purchasesCount,
+      purchasesTotal,
+      purchasesPaid,
+      purchasesCredit,
+      purchaseReturnsCount,
+      purchaseReturnsTotal,
+      installmentsCreatedCount,
+      installmentsTotalValue,
+      installmentsDownPayment,
+      installmentRecoveryCount,
+      installmentRecoveryTotal,
+      khataWasooliCount,
+      khataWasooliTotal,
+      vendorPaymentsCount,
+      vendorPaymentsTotal,
+      dailyExpensesCount,
+      dailyExpensesTotal,
+      catalogChangesCount,
+      stockMovementsCount,
+      formsCount,
+      partialFormsCount,
+      completeFormsCount,
+      totalEventsCount: activities.length,
+    },
+    activities,
+  };
+}
+
+export function getDailyDashboardTrend(options?: {
+  mode?: 'rolling30' | 'month';
+  monthKey?: string;
+  referenceDate?: Date;
+}): DailyDashboardTrendPoint[] {
+  const db = getDatabase();
+  const mode = options?.mode || 'rolling30';
+  const ref = options?.referenceDate || new Date();
+  const dates: string[] = [];
+
+  if (mode === 'month' && options?.monthKey && /^\d{4}-\d{2}$/.test(options.monthKey)) {
+    const [year, month] = options.monthKey.split('-').map(Number);
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    for (let day = 1; day <= daysInMonth; day++) {
+      dates.push(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+    }
+  } else {
+    const endUtc = new Date(Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth(), ref.getUTCDate()));
+    for (let i = 29; i >= 0; i--) {
+      const d = new Date(endUtc.getTime() - i * 86400000);
+      dates.push(d.toISOString().slice(0, 10));
+    }
+  }
+
+  const byDate = new Map<string, DailyDashboardTrendPoint>();
+  for (const dateStr of dates) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const utcDate = new Date(Date.UTC(y, m - 1, d));
+    const dayLabel = utcDate.toLocaleString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    byDate.set(dateStr, {
+      date: dateStr,
+      dayLabel,
+      shortDay: String(d),
+      dailySales: 0,
+      cashSales: 0,
+      wholesaleSales: 0,
+      installmentCollections: 0,
+      installmentQist: 0,
+      installmentDownPayments: 0,
+      salesCount: 0,
+      collectionsCount: 0,
+    });
+  }
+
+  for (const s of db.sales || []) {
+    const pt = byDate.get(s.date);
+    if (!pt) continue;
+    const total = roundMoney(s.grandTotal || 0);
+    pt.dailySales = roundMoney(pt.dailySales + total);
+    pt.salesCount += 1;
+    if (s.saleType === 'Wholesale' || s.saleType === 'Credit') {
+      pt.wholesaleSales = roundMoney(pt.wholesaleSales + total);
+    } else {
+      pt.cashSales = roundMoney(pt.cashSales + total);
+    }
+  }
+
+  for (const v of db.vouchers || []) {
+    if (v.status !== 'Posted') continue;
+    const isQist =
+      v.voucherType === 'Receive Voucher' &&
+      !v.id.startsWith('VCH-INST-') &&
+      Boolean(
+        v.sourceRef?.startsWith('INST-') ||
+          v.voucherNumber.startsWith('RCT-') ||
+          v.entries?.some(e => e.accountId === ACCOUNT_IDS.INSTALLMENT_RECEIVABLE && e.credit > 0)
+      );
+    if (!isQist) continue;
+    const pt = byDate.get(v.date);
+    if (!pt) continue;
+    const amt = roundMoney(v.amount || 0);
+    pt.installmentQist = roundMoney(pt.installmentQist + amt);
+    pt.installmentCollections = roundMoney(pt.installmentCollections + amt);
+    pt.collectionsCount += 1;
+  }
+
+  for (const inst of db.installments || []) {
+    const dp = roundMoney(inst.downPayment || 0);
+    if (dp <= 0) continue;
+    const pt = byDate.get(inst.startDate);
+    if (!pt) continue;
+    pt.installmentDownPayments = roundMoney(pt.installmentDownPayments + dp);
+    pt.installmentCollections = roundMoney(pt.installmentCollections + dp);
+    pt.collectionsCount += 1;
+  }
+
+  return dates.map(d => byDate.get(d)!);
+}
+
+function diffDaysIso(fromIso: string, toIso: string): number {
+  const [fy, fm, fd] = fromIso.split('-').map(Number);
+  const [ty, tm, td] = toIso.split('-').map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return 0;
+  const fromUtc = Date.UTC(fy, fm - 1, fd);
+  const toUtc = Date.UTC(ty, tm - 1, td);
+  return Math.round((toUtc - fromUtc) / 86400000);
+}
+
+export function getInstallmentAgingBreakdown(options?: {
+  asOfDate?: string;
+  monthKey?: string;
+  referenceDate?: Date;
+}): InstallmentAgingBreakdown {
+  const db = getDatabase();
+  const ref = options?.referenceDate || new Date();
+  const asOfDate = (options?.asOfDate || ref.toISOString().slice(0, 10)).slice(0, 10);
+  const monthKey = (options?.monthKey || asOfDate.slice(0, 7)).trim();
+
+  const overdueItems: InstallmentAgingBucketItem[] = [];
+  const dueTodayItems: InstallmentAgingBucketItem[] = [];
+  const upcomingItems: InstallmentAgingBucketItem[] = [];
+
+  const overdueAccounts = new Set<string>();
+  const dueTodayAccounts = new Set<string>();
+  const upcomingAccounts = new Set<string>();
+
+  let activeAccountsCount = 0;
+  let overdueAmount = 0;
+  let dueTodayAmount = 0;
+  let upcomingAmount = 0;
+
+  for (const inst of db.installments || []) {
+    if (
+      inst.status === 'Completed' ||
+      inst.status === 'Closed Early' ||
+      roundMoney(inst.remainingBalance || 0) <= 0
+    ) {
+      continue;
+    }
+    activeAccountsCount += 1;
+
+    for (const row of inst.schedule || []) {
+      const rem = roundMoney(Number(row.remainingAmount || 0));
+      if (row.status === 'Paid' || rem <= 0) continue;
+
+      const due = String(row.dueDate || '').slice(0, 10);
+      if (!due) continue;
+
+      if (due < asOfDate) {
+        overdueAmount = roundMoney(overdueAmount + rem);
+        overdueAccounts.add(inst.id);
+        overdueItems.push({
+          accountId: inst.id,
+          accountNumber: inst.accountNumber,
+          customerName: inst.customerName,
+          customerPhone: inst.customerPhone || '',
+          productName: inst.productName,
+          installmentNumber: row.installmentNumber,
+          dueDate: due,
+          amount: rem,
+          bucket: 'overdue',
+          daysDelta: Math.max(1, diffDaysIso(due, asOfDate)),
+        });
+      } else if (due === asOfDate) {
+        dueTodayAmount = roundMoney(dueTodayAmount + rem);
+        dueTodayAccounts.add(inst.id);
+        dueTodayItems.push({
+          accountId: inst.id,
+          accountNumber: inst.accountNumber,
+          customerName: inst.customerName,
+          customerPhone: inst.customerPhone || '',
+          productName: inst.productName,
+          installmentNumber: row.installmentNumber,
+          dueDate: due,
+          amount: rem,
+          bucket: 'dueToday',
+          daysDelta: 0,
+        });
+      } else if (monthKey === 'all' || due.slice(0, 7) === monthKey) {
+        upcomingAmount = roundMoney(upcomingAmount + rem);
+        upcomingAccounts.add(inst.id);
+        upcomingItems.push({
+          accountId: inst.id,
+          accountNumber: inst.accountNumber,
+          customerName: inst.customerName,
+          customerPhone: inst.customerPhone || '',
+          productName: inst.productName,
+          installmentNumber: row.installmentNumber,
+          dueDate: due,
+          amount: rem,
+          bucket: 'upcoming',
+          daysDelta: Math.max(1, diffDaysIso(asOfDate, due)),
+        });
+      }
+    }
+  }
+
+  let collectedThisMonth = 0;
+  let collectedThisMonthCount = 0;
+
+  for (const v of db.vouchers || []) {
+    if (v.status !== 'Posted') continue;
+    if (monthKey !== 'all' && extractMonthKeyFromDate(v.date) !== monthKey) continue;
+    const isQist =
+      v.voucherType === 'Receive Voucher' &&
+      !v.id.startsWith('VCH-INST-') &&
+      Boolean(
+        v.sourceRef?.startsWith('INST-') ||
+          v.voucherNumber.startsWith('RCT-') ||
+          v.voucherNumber.startsWith('SLIP-') ||
+          v.entries?.some(e => e.accountId === ACCOUNT_IDS.INSTALLMENT_RECEIVABLE && e.credit > 0)
+      );
+    if (!isQist) continue;
+    collectedThisMonth = roundMoney(collectedThisMonth + (v.amount || 0));
+    collectedThisMonthCount += 1;
+  }
+
+  for (const inst of db.installments || []) {
+    const dp = roundMoney(inst.downPayment || 0);
+    if (dp <= 0) continue;
+    if (monthKey !== 'all' && extractMonthKeyFromDate(inst.startDate) !== monthKey) continue;
+    collectedThisMonth = roundMoney(collectedThisMonth + dp);
+    collectedThisMonthCount += 1;
+  }
+
+  overdueItems.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.amount - a.amount);
+  dueTodayItems.sort((a, b) => b.amount - a.amount);
+  upcomingItems.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.amount - a.amount);
+
+  return {
+    asOfDate,
+    monthKey,
+    activeAccountsCount,
+    overdue: {
+      count: overdueItems.length,
+      accountsCount: overdueAccounts.size,
+      amount: overdueAmount,
+      items: overdueItems,
+    },
+    dueToday: {
+      count: dueTodayItems.length,
+      accountsCount: dueTodayAccounts.size,
+      amount: dueTodayAmount,
+      items: dueTodayItems,
+    },
+    upcoming: {
+      count: upcomingItems.length,
+      accountsCount: upcomingAccounts.size,
+      amount: upcomingAmount,
+      items: upcomingItems,
+    },
+    collectedThisMonth,
+    collectedThisMonthCount,
+    totalScheduledPending: roundMoney(overdueAmount + dueTodayAmount + upcomingAmount),
+    allItems: [...overdueItems, ...dueTodayItems, ...upcomingItems],
+  };
+}
+
+export function getMonthlyCycleSummaryReport(options?: {
+  mode?: 'rolling30' | 'month' | 'all';
+  monthKey?: string;
+  referenceDate?: Date;
+}): MonthlyCycleSummaryReport {
+  const db = getDatabase();
+  const ref = options?.referenceDate || new Date();
+  const mode = options?.mode || 'rolling30';
+  const monthKey = (options?.monthKey || getCurrentCalendarMonthKey(ref)).trim();
+
+  let startDate = '';
+  let endDate = '';
+  let periodLabel = 'All Months (Cumulative)';
+
+  if (mode === 'rolling30') {
+    const endUtc = new Date(Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth(), ref.getUTCDate()));
+    const startUtc = new Date(endUtc.getTime() - 29 * 86400000);
+    startDate = startUtc.toISOString().slice(0, 10);
+    endDate = endUtc.toISOString().slice(0, 10);
+    const startLbl = startUtc.toLocaleString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const endLbl = endUtc.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+    periodLabel = `Active 30-Day Cycle (${startLbl} – ${endLbl})`;
+  } else if (mode === 'month' && monthKey !== 'all' && /^\d{4}-\d{2}$/.test(monthKey)) {
+    const [year, month] = monthKey.split('-').map(Number);
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+    endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+    const d = new Date(Date.UTC(year, month - 1, 1));
+    periodLabel = `${d.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })} (${monthKey})`;
+  }
+
+  const inRange = (raw?: string): boolean => {
+    if (mode === 'all' || !startDate || !endDate) return true;
+    const d = extractDatePart(raw);
+    return d >= startDate && d <= endDate;
+  };
+
+  let salesCount = 0;
+  let cashSalesTotal = 0;
+  let wholesaleSalesTotal = 0;
+  let paidOnSalesTotal = 0;
+  let cogsTotal = 0;
+
+  for (const s of db.sales || []) {
+    if (s.status === 'Returned' || s.status === 'Cancelled' || !inRange(s.date)) continue;
+    salesCount += 1;
+    const total = roundMoney(s.grandTotal || 0);
+    const paid = roundMoney(s.paidAmount || 0);
+    paidOnSalesTotal = roundMoney(paidOnSalesTotal + paid);
+    if (s.saleType === 'Wholesale' || s.saleType === 'Credit') {
+      wholesaleSalesTotal = roundMoney(wholesaleSalesTotal + total);
+    } else {
+      cashSalesTotal = roundMoney(cashSalesTotal + total);
+    }
+    const itemCogs = (s.items || []).reduce((sum, i) => sum + Number(i.costPrice || 0) * Number(i.quantity || 0), 0);
+    cogsTotal = roundMoney(cogsTotal + itemCogs);
+  }
+
+  let salesReturnsTotal = 0;
+  for (const sr of db.salesReturns || []) {
+    if (!inRange(sr.date)) continue;
+    salesReturnsTotal = roundMoney(salesReturnsTotal + (sr.grandTotal || 0));
+  }
+
+  const grossSalesTotal = roundMoney(cashSalesTotal + wholesaleSalesTotal);
+  const netSalesTotal = roundMoney(grossSalesTotal - salesReturnsTotal);
+  const grossProfit = roundMoney(netSalesTotal - cogsTotal);
+
+  let purchasesCount = 0;
+  let purchasesTotal = 0;
+  for (const p of db.purchases || []) {
+    if (p.status === 'Returned' || !inRange(p.date)) continue;
+    purchasesCount += 1;
+    purchasesTotal = roundMoney(purchasesTotal + (p.grandTotal || 0));
+  }
+
+  let purchaseReturnsTotal = 0;
+  for (const pr of db.purchaseReturns || []) {
+    if (!inRange(pr.date)) continue;
+    purchaseReturnsTotal = roundMoney(purchaseReturnsTotal + (pr.grandTotal || 0));
+  }
+  const netPurchasesTotal = roundMoney(purchasesTotal - purchaseReturnsTotal);
+
+  let dailyExpensesCount = 0;
+  let dailyExpensesTotal = 0;
+  let otherExpensesTotal = 0;
+  let recoveriesIn = 0;
+  let vendorPaymentsOut = 0;
+
+  for (const v of db.vouchers || []) {
+    if (v.status !== 'Posted' || !inRange(v.date)) continue;
+    const isDailyExp = v.voucherNumber.startsWith('EXP-') || v.partyType === 'Expense';
+    if (isDailyExp) {
+      dailyExpensesCount += 1;
+      dailyExpensesTotal = roundMoney(dailyExpensesTotal + (v.amount || 0));
+    } else {
+      const expDebit = (v.entries || []).reduce((sum, e) => {
+        if (e.accountId?.startsWith('ACC-5') && e.accountId !== ACCOUNT_IDS.COGS) {
+          return sum + Math.max(0, (e.debit || 0) - (e.credit || 0));
+        }
+        return sum;
+      }, 0);
+      if (expDebit > 0) {
+        otherExpensesTotal = roundMoney(otherExpensesTotal + expDebit);
+      }
+    }
+
+    const isAutoDocVoucher =
+      Boolean(v.sourceRef) ||
+      ['VCH-SALE-', 'VCH-PUR-', 'VCH-PRTN-', 'VCH-SRTN-', 'VCH-INST-', 'VCH-OP-'].some(prefix =>
+        v.id.startsWith(prefix)
+      ) ||
+      ['SAL-', 'PUR-', 'PRTN-', 'SRTN-', 'INST-'].some(prefix => v.voucherNumber.startsWith(prefix));
+    const isQist =
+      v.voucherType === 'Receive Voucher' &&
+      !v.id.startsWith('VCH-INST-') &&
+      Boolean(
+        v.sourceRef?.startsWith('INST-') ||
+          v.voucherNumber.startsWith('RCT-') ||
+          v.voucherNumber.startsWith('SLIP-') ||
+          v.entries?.some(e => e.accountId === ACCOUNT_IDS.INSTALLMENT_RECEIVABLE && e.credit > 0)
+      );
+    const isKhataWasooli =
+      v.partyType === 'Customer' && v.voucherType === 'Receive Voucher' && !isQist && !isAutoDocVoucher;
+    const isVendorPay = v.partyType === 'Supplier' && v.voucherType === 'Payment Voucher' && !isAutoDocVoucher;
+
+    if (isQist || isKhataWasooli) {
+      recoveriesIn = roundMoney(recoveriesIn + (v.amount || 0));
+    } else if (isVendorPay) {
+      vendorPaymentsOut = roundMoney(vendorPaymentsOut + (v.amount || 0));
+    }
+  }
+
+  for (const inst of db.installments || []) {
+    const dp = roundMoney(inst.downPayment || 0);
+    if (dp > 0 && inRange(inst.startDate)) {
+      recoveriesIn = roundMoney(recoveriesIn + dp);
+    }
+  }
+
+  const operatingExpensesTotal = roundMoney(dailyExpensesTotal + otherExpensesTotal);
+  const totalExpenses = roundMoney(cogsTotal + operatingExpensesTotal);
+  const netProfit = roundMoney(grossProfit - operatingExpensesTotal);
+  const netMarginPct = netSalesTotal > 0 ? roundMoney((netProfit / netSalesTotal) * 100) : 0;
+  const collectionRatePct = netSalesTotal > 0 ? Math.min(100, Math.round((paidOnSalesTotal / netSalesTotal) * 100)) : 0;
+
+  return {
+    mode,
+    monthKey,
+    periodLabel,
+    startDate,
+    endDate,
+    salesCount,
+    cashSalesTotal,
+    wholesaleSalesTotal,
+    grossSalesTotal,
+    salesReturnsTotal,
+    netSalesTotal,
+    paidOnSalesTotal,
+    cogsTotal,
+    grossProfit,
+    purchasesCount,
+    purchasesTotal,
+    purchaseReturnsTotal,
+    netPurchasesTotal,
+    dailyExpensesCount,
+    dailyExpensesTotal,
+    otherExpensesTotal,
+    operatingExpensesTotal,
+    totalExpenses,
+    netProfit,
+    netMarginPct,
+    recoveriesIn,
+    vendorPaymentsOut,
+    collectionRatePct,
+  };
+}
+
+export async function syncPendingDwrDataToCloud(): Promise<{
+  synced: boolean;
+  count: number;
+  message: string;
+}> {
+  if (!isCloudConnected()) {
+    return {
+      synced: false,
+      count: 0,
+      message: 'DWR records are saved safely in IndexedDB & Local Server. Sign in with Firebase Auth to mirror to Cloud Firestore.',
+    };
+  }
+  const db = getDatabase();
+  const snap = oracleMigrationSnapshot;
+  if (!snap) {
+    const ingested = ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
+      sourceName: 'wr_backup_final_02122026.dmp',
+      persistRemote: true,
+      logMigrationAudit: false,
+    });
+    return {
+      synced: true,
+      count: ingested.counts.activities + (ingested.counts.forms || 0) + (ingested.counts.recoverySlips || 0),
+      message: 'DWR backup ingested and queued for Cloud Firestore synchronization.',
+    };
+  }
+
+  const ops: BatchWriteOp[] = [];
+  for (const emp of db.employees) {
+    if (emp.id.startsWith('EMP-DWR-')) ops.push({ collection: 'employees', id: emp.id, data: emp });
+  }
+  for (const cust of db.customers) {
+    if (cust.id.startsWith('CUST-DWR-')) ops.push({ collection: 'customers', id: cust.id, data: cust });
+  }
+  for (const inst of db.installments) {
+    if (inst.id.startsWith('L-') || inst.id.startsWith('IA-') || inst.id.startsWith('INST-DWR-')) {
+      ops.push({ collection: 'installments', id: inst.id, data: inst });
+    }
+  }
+  for (const com of db.installmentCommitments) {
+    if (com.id.startsWith('COM-DWR-')) ops.push({ collection: 'installmentCommitments', id: com.id, data: com });
+  }
+  for (const frm of db.formSubmissions) {
+    if (frm.id.startsWith('FRM-DWR-')) ops.push({ collection: 'formSubmissions', id: frm.id, data: frm });
+  }
+  for (const vch of db.vouchers) {
+    if (vch.id.includes('-DWR-') || vch.id.startsWith('VCH-INST-L-') || vch.id.startsWith('VCH-INST-IA-')) {
+      ops.push({ collection: 'vouchers', id: vch.id, data: vch });
+    }
+  }
+  for (const log of db.auditLogs) {
+    if (log.id.startsWith('AUD-DWR-')) ops.push({ collection: 'auditLogs', id: log.id, data: log });
+  }
+
+  if (ops.length === 0) {
+    return {
+      synced: true,
+      count: 0,
+      message: 'All DWR records are already present in active cloud storage.',
+    };
+  }
+
+  await commitCloudBatch(ops);
+  return {
+    synced: true,
+    count: ops.length,
+    message: `Synced ${ops.length} DWR records to Cloud Firestore successfully.`,
+  };
+}
+
+
 
 
 

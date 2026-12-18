@@ -1,13 +1,13 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { 
-  TrendingUp, TrendingDown, ShoppingBag, CreditCard, 
+  TrendingUp, ShoppingBag, CreditCard, 
   Package, AlertTriangle, UserPlus, DollarSign,
-  UserCheck, Clock, Database,
+  UserCheck, Clock, Database, Calendar, Activity,
   ArrowUpRight, ArrowDownRight, Award, BarChart3, Wallet, Receipt, X, CheckCircle2, AlertCircle,
-  FileText, Search, Eye, Trash2
+  FileText, Search, Eye, Trash2, Truck, HandCoins, Printer, Download, FileSpreadsheet, ShieldCheck
 } from 'lucide-react';
 import {
-  ResponsiveContainer, BarChart, Bar, XAxis, YAxis,
+  ResponsiveContainer, BarChart, Bar, AreaChart, Area, XAxis, YAxis,
   Tooltip, CartesianGrid
 } from 'recharts';
 import { 
@@ -16,10 +16,20 @@ import {
   getVisitors, checkOutVisitor, getActiveUser,
   getChartOfAccounts, recordDailyShopExpense,
   getFormSubmissions, deleteFormSubmissionRecord, hydrateMonthlyFormsFromStorage,
-  subscribeToDatabase
+  hydrateErpDatabaseFromStorage, getCurrentCalendarMonthKey,
+  getAvailableDashboardMonths, getMonthlyDashboardDigest, getDailyDashboardTrend,
+  getInstallmentAgingBreakdown, getMonthlyCycleSummaryReport,
+  getOracleMigrationSnapshot, getDatabaseSnapshot, getSettings,
+  syncPendingDwrDataToCloud, subscribeToDatabase
 } from '../../services/storage';
+import {
+  exportMonthlySummaryWorkbook,
+  exportMonthlySummaryToCSV,
+  exportDwrMigrationWorkbook,
+  exportFullWorkbookBackup,
+} from '../../services/excelService';
 import { ACCOUNT_IDS } from '../../services/accounting';
-import type { FormSubmissionRecord, FormSubmissionType } from '../../types/erp';
+import type { DashboardActivityCategory, FormSubmissionRecord, FormSubmissionType } from '../../types/erp';
 
 interface DashboardViewProps {
   onNavigate: (module: string) => void;
@@ -34,11 +44,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenFormMode,
   onOpenQuickVisitor
 }) => {
-  const [dateFilter, setDateFilter] = useState<'Today' | 'Week' | 'Month' | 'Year'>('Today');
+  const [liveMonthKey, setLiveMonthKey] = useState<string>(() => getCurrentCalendarMonthKey());
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentCalendarMonthKey());
   const [, setDbTick] = useState(0);
+
   useEffect(() => {
+    void hydrateErpDatabaseFromStorage();
     void hydrateMonthlyFormsFromStorage();
-    return subscribeToDatabase(() => setDbTick(t => t + 1));
+    const unsub = subscribeToDatabase(() => setDbTick(t => t + 1));
+
+    // Auto-rollover to the new month whenever the calendar month changes after 1 full month
+    const monthCheckTimer = setInterval(() => {
+      const nextMonth = getCurrentCalendarMonthKey();
+      setLiveMonthKey(prevLive => {
+        if (prevLive !== nextMonth) {
+          setSelectedMonth(cur => (cur === prevLive ? nextMonth : cur));
+          return nextMonth;
+        }
+        return prevLive;
+      });
+    }, 60000);
+
+    return () => {
+      unsub();
+      clearInterval(monthCheckTimer);
+    };
   }, []);
 
   const openForm = (mode: FormSubmissionType) => {
@@ -60,28 +90,59 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const currentUser = getActiveUser();
   const allMonthlyForms = getFormSubmissions('all');
 
-  const currentMonthKey = new Date().toISOString().slice(0, 7);
-  const [selectedFormMonth, setSelectedFormMonth] = useState<string>(currentMonthKey);
   const [formTypeFilter, setFormTypeFilter] = useState<'All' | FormSubmissionType>('All');
   const [formStatusFilter, setFormStatusFilter] = useState<'All' | 'Complete' | 'Partial'>('All');
   const [formSearch, setFormSearch] = useState('');
   const [inspectingForm, setInspectingForm] = useState<FormSubmissionRecord | null>(null);
 
-  const availableFormMonths = useMemo(() => {
-    const set = new Set<string>([currentMonthKey]);
-    allMonthlyForms.forEach(f => {
-      const mk = f.monthKey || (f.date ? f.date.slice(0, 7) : '');
-      if (mk) set.add(mk);
-    });
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [allMonthlyForms, currentMonthKey]);
+  const [activityCategoryFilter, setActivityCategoryFilter] = useState<'All' | DashboardActivityCategory>('All');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [trendMode, setTrendMode] = useState<'rolling30' | 'month'>('rolling30');
+  const [summaryCycleMode, setSummaryCycleMode] = useState<'rolling30' | 'month'>('rolling30');
+  const [agingTab, setAgingTab] = useState<'all' | 'overdue' | 'dueToday' | 'upcoming'>('all');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  const availableMonths = useMemo(() => {
+    const base = new Set<string>([liveMonthKey, ...getAvailableDashboardMonths()]);
+    return Array.from(base).sort((a, b) => b.localeCompare(a));
+  }, [liveMonthKey, sales, purchases, installments, allMonthlyForms, visitors, attendance]);
+
+  const digest = useMemo(() => getMonthlyDashboardDigest(selectedMonth), [
+    selectedMonth,
+    sales,
+    purchases,
+    installments,
+    allMonthlyForms,
+    visitors,
+    attendance,
+    products,
+    customers,
+    accounts,
+  ]);
+
+  const nextMonthRolloverDate = useMemo(() => {
+    const parts = liveMonthKey.split('-').map(Number);
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return '';
+    const d = new Date(Date.UTC(parts[0], parts[1], 1));
+    return d.toISOString().slice(0, 10);
+  }, [liveMonthKey]);
+
+  const formatMonthLabel = (ym: string) => {
+    if (ym === 'all') return 'All Months (Full History)';
+    const parts = ym.split('-').map(Number);
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      const d = new Date(parts[0], parts[1] - 1, 1);
+      return `${d.toLocaleString('default', { month: 'long', year: 'numeric' })} (${ym})`;
+    }
+    return ym;
+  };
 
   const monthScopedForms = useMemo(() => {
-    if (selectedFormMonth === 'all') return allMonthlyForms;
+    if (selectedMonth === 'all') return allMonthlyForms;
     return allMonthlyForms.filter(
-      f => (f.monthKey || (f.date ? f.date.slice(0, 7) : '')) === selectedFormMonth
+      f => (f.monthKey || (f.date ? f.date.slice(0, 7) : '')) === selectedMonth
     );
-  }, [allMonthlyForms, selectedFormMonth]);
+  }, [allMonthlyForms, selectedMonth]);
 
   const formSummaryStats = useMemo(() => {
     let completeCount = 0;
@@ -136,6 +197,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   }, [monthScopedForms, formTypeFilter, formStatusFilter, formSearch]);
 
+  const filteredActivities = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return digest.activities.filter(item => {
+      if (activityCategoryFilter !== 'All' && item.category !== activityCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.partyOrItem.toLowerCase().includes(q) ||
+        item.details.toLowerCase().includes(q) ||
+        item.refNumber.toLowerCase().includes(q) ||
+        item.badgeLabel.toLowerCase().includes(q) ||
+        item.actor.toLowerCase().includes(q)
+      );
+    });
+  }, [digest.activities, activityCategoryFilter, activitySearch]);
+
+  const activityCategoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      All: digest.activities.length,
+      'Sales & Wholesale': 0,
+      'Purchases & Vendors': 0,
+      'Installments & Recovery': 0,
+      'Cash & Expenses': 0,
+      'Catalog & Stock': 0,
+      'System & Other': 0,
+    };
+    digest.activities.forEach(a => {
+      counts[a.category] = (counts[a.category] || 0) + 1;
+    });
+    return counts;
+  }, [digest.activities]);
+
   // Live Cash in Hand (ACC-101) & Daily Shop Expenses (ACC-506)
   const cashInHandAccount = accounts.find(a => a.id === 'ACC-101');
   const cashInHandBalance = cashInHandAccount?.currentBalance || 0;
@@ -177,9 +270,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  // Calculations
+  // Calculations (Today + Selected Month)
   const todayStr = new Date().toISOString().split('T')[0];
-  const todaySales = sales.filter(s => s.date === todayStr || dateFilter === 'Year');
+  const todaySales = sales.filter(s => s.date === todayStr);
 
   const totalSalesRevenue = useMemo(() => 
     sales.reduce((sum, s) => sum + s.grandTotal, 0), [sales]);
@@ -189,6 +282,113 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const todayCashReceived = useMemo(() => 
     todaySales.reduce((sum, s) => sum + s.paidAmount, 0), [todaySales]);
+
+  const monthTotalSales = roundTwo(digest.summary.cashSalesTotal + digest.summary.wholesaleTotal);
+  const monthTotalRecovery = roundTwo(digest.summary.installmentRecoveryTotal + digest.summary.khataWasooliTotal);
+  const oracleMigration = getOracleMigrationSnapshot();
+  const showroomSettings = getSettings();
+
+  const agingMonthKey = selectedMonth === 'all' ? liveMonthKey : selectedMonth;
+  const agingBreakdown = useMemo(
+    () =>
+      getInstallmentAgingBreakdown({
+        asOfDate: todayStr,
+        monthKey: agingMonthKey,
+      }),
+    [installments, accounts, todayStr, agingMonthKey]
+  );
+
+  const effectiveSummaryMode: 'rolling30' | 'month' | 'all' =
+    selectedMonth === 'all'
+      ? 'all'
+      : selectedMonth !== liveMonthKey
+      ? 'month'
+      : summaryCycleMode;
+
+  const monthlySummaryReport = useMemo(
+    () =>
+      getMonthlyCycleSummaryReport({
+        mode: effectiveSummaryMode,
+        monthKey: selectedMonth,
+      }),
+    [effectiveSummaryMode, selectedMonth, sales, purchases, installments, accounts]
+  );
+
+  const visibleAgingItems = useMemo(() => {
+    if (agingTab === 'overdue') return agingBreakdown.overdue.items;
+    if (agingTab === 'dueToday') return agingBreakdown.dueToday.items;
+    if (agingTab === 'upcoming') return agingBreakdown.upcoming.items;
+    return agingBreakdown.allItems;
+  }, [agingBreakdown, agingTab]);
+
+  const handlePrintSummary = () => {
+    window.print();
+  };
+
+  const handleExportSummaryExcel = () => {
+    const file = exportMonthlySummaryWorkbook(monthlySummaryReport, agingBreakdown);
+    setExportNotice(`Monthly Summary & Installment Aging exported to Excel (${file}).`);
+  };
+
+  const handleExportSummaryCsv = () => {
+    exportMonthlySummaryToCSV(monthlySummaryReport);
+    setExportNotice(`Monthly Summary exported as CSV for ${monthlySummaryReport.periodLabel}.`);
+  };
+
+  const handleExportDwrExcel = () => {
+    if (!oracleMigration) {
+      setExportNotice('DWR Oracle backup is hydrating — open Audit & Backup to view or re-ingest.');
+      return;
+    }
+    const file = exportDwrMigrationWorkbook(oracleMigration);
+    setExportNotice(`All saved DWR records exported to Excel (${file}).`);
+  };
+
+  const handleExportFullBackup = async () => {
+    const res = await exportFullWorkbookBackup(getDatabaseSnapshot(), 'WR_Electronics_Full_Data');
+    setExportNotice(`Complete ERP workbook (${res.recordCount} records) downloaded: ${res.fileName}`);
+  };
+
+  const handleSyncDwrCloud = async () => {
+    const res = await syncPendingDwrDataToCloud();
+    setExportNotice(res.message);
+  };
+
+  const daily30TrendData = useMemo(() => {
+    const effectiveMode =
+      selectedMonth !== liveMonthKey && selectedMonth !== 'all' ? 'month' : trendMode;
+    return getDailyDashboardTrend({
+      mode: effectiveMode,
+      monthKey: selectedMonth === 'all' ? liveMonthKey : selectedMonth,
+    });
+  }, [selectedMonth, liveMonthKey, trendMode, sales, installments, accounts]);
+
+  const dailyTrendStats = useMemo(() => {
+    const totalSales30 = daily30TrendData.reduce((sum, d) => sum + d.dailySales, 0);
+    const totalCollections30 = daily30TrendData.reduce((sum, d) => sum + d.installmentCollections, 0);
+    const peakDay = daily30TrendData.reduce(
+      (best, cur) =>
+        cur.dailySales + cur.installmentCollections > best.dailySales + best.installmentCollections
+          ? cur
+          : best,
+      daily30TrendData[0] || {
+        date: '',
+        dayLabel: 'N/A',
+        dailySales: 0,
+        installmentCollections: 0,
+      }
+    );
+    return {
+      totalSales30: roundTwo(totalSales30),
+      totalCollections30: roundTwo(totalCollections30),
+      combinedInflow30: roundTwo(totalSales30 + totalCollections30),
+      peakDay,
+    };
+  }, [daily30TrendData]);
+
+  function roundTwo(n: number): number {
+    return Math.round((Number(n) || 0) * 100) / 100;
+  }
 
   const totalInventoryValuation = useMemo(() => 
     products.reduce((sum, p) => sum + (p.purchasePrice * p.stockQuantity), 0), [products]);
@@ -306,7 +506,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const isEmptyDatabase = products.length === 0 && sales.length === 0 && purchases.length === 0;
 
   return (
-    <div className="space-y-6">
+    <>
+      <div className="space-y-6 no-print">
       {/* Top Welcome Bar */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 rounded-2xl bg-white p-5 border border-slate-200 shadow-2xs">
         <div className="min-w-0">
@@ -322,25 +523,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Real-time live overview of showroom floor sales, inventory, recovery & visitors.
+            Full 1-month showroom command center — every sale, purchase, installment, recovery, expense &amp; update shows live and stays saved all month.
           </p>
         </div>
 
-        {/* Date Filter Tabs */}
+        {/* Full-Month Cycle Selector & Quick Actions */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold text-slate-600">
-            {(['Today', 'Week', 'Month', 'Year'] as const).map(tab => (
-              <button
-                key={tab}
-                onClick={() => setDateFilter(tab)}
-                className={`px-3 py-1 rounded-lg transition ${
-                  dateFilter === tab ? 'bg-white text-slate-900 shadow-2xs' : 'hover:text-slate-900'
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
+          <div className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-xs">
+            <Calendar className="h-3.5 w-3.5 text-blue-700 shrink-0" />
+            <select
+              value={selectedMonth}
+              onChange={e => setSelectedMonth(e.target.value)}
+              className="bg-transparent font-bold text-blue-950 focus:outline-none cursor-pointer"
+              aria-label="Dashboard Active Month"
+            >
+              {availableMonths.map(mk => (
+                <option key={mk} value={mk}>
+                  {mk === liveMonthKey ? `Active Month: ${formatMonthLabel(mk)}` : `Archived: ${formatMonthLabel(mk)}`}
+                </option>
+              ))}
+              <option value="all">All Months (Full History)</option>
+            </select>
           </div>
+
+          {selectedMonth !== liveMonthKey && (
+            <button
+              type="button"
+              onClick={() => setSelectedMonth(liveMonthKey)}
+              className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 whitespace-nowrap"
+            >
+              Current Month
+            </button>
+          )}
 
           <button
             onClick={() => {
@@ -377,6 +591,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span>+ Installment</span>
           </button>
         </div>
+      </div>
+
+      {/* 1-Month Active Cycle Status Strip */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-slate-900 text-slate-100 px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <Activity className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span className="font-bold">
+            {selectedMonth === 'all'
+              ? 'Viewing All-Time Software Activity'
+              : `1-Month Dashboard Active: ${formatMonthLabel(selectedMonth)}`}
+          </span>
+          <span className="text-slate-400">•</span>
+          <span className="text-slate-300 font-mono tabular-nums">
+            {digest.summary.totalEventsCount} total software events logged this period
+          </span>
+        </div>
+        <span className="text-[11px] text-emerald-300 font-semibold whitespace-nowrap">
+          {selectedMonth === liveMonthKey && nextMonthRolloverDate
+            ? `Saved all month • Auto-changes on ${nextMonthRolloverDate}`
+            : 'Previous month data safely archived'}
+        </span>
       </div>
 
       {expNotice && (
@@ -440,21 +675,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Today Sales */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2">
+        {/* Card 1: Month Sales + Today */}
+        <div
+          onClick={() => onNavigate('pos')}
+          className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2 cursor-pointer hover:border-blue-300 transition"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Today's Sales</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              {selectedMonth === 'all' ? 'Total Sales' : 'Month Sales'}
+            </span>
             <div className="p-2 rounded-xl bg-blue-50 text-blue-600">
               <ShoppingBag className="h-4 w-4" />
             </div>
           </div>
           <div>
-            <p className="text-2xl font-black text-slate-900 font-mono tracking-tight">
-              ₨ {todaySalesAmount.toLocaleString()}
+            <p className="text-2xl font-black text-slate-900 font-mono tabular-nums tracking-tight">
+              ₨ {monthTotalSales.toLocaleString()}
             </p>
-            <div className="flex items-center gap-1.5 text-xs mt-1 text-blue-700 font-semibold">
-              <TrendingUp className="h-3.5 w-3.5" />
-              <span>{todaySales.length} invoice(s) today</span>
+            <div className="flex items-center justify-between text-[11px] mt-1 text-blue-700 font-semibold tabular-nums">
+              <span>{digest.summary.cashSalesCount + digest.summary.wholesaleCount} bills</span>
+              <span>Today: ₨ {todaySalesAmount.toLocaleString()} ({todaySales.length})</span>
             </div>
           </div>
         </div>
@@ -475,49 +715,744 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-2xl font-black text-emerald-800 font-mono tabular-nums tracking-tight">
               ₨ {cashInHandBalance.toLocaleString()}
             </p>
-            <div className="flex items-center justify-between text-[11px] mt-1 text-slate-500">
-              <span>Today In: ₨ {todayCashReceived.toLocaleString()}</span>
+            <div className="flex items-center justify-between text-[11px] mt-1 text-slate-500 tabular-nums">
+              <span>Today Cash: ₨ {todayCashReceived.toLocaleString()}</span>
               <span className="text-rose-700 font-mono font-semibold">
-                Kharch: ₨ {dailyShopExpensesTotal.toLocaleString()}
+                Month Kharch: ₨ {digest.summary.dailyExpensesTotal.toLocaleString()}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Card 3: Stock Valuation */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2">
+        {/* Card 3: Stock Valuation & Month Purchases */}
+        <div
+          onClick={() => onNavigate('purchases')}
+          className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2 cursor-pointer hover:border-indigo-300 transition"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Stock Valuation</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Stock &amp; Purchases</span>
             <div className="p-2 rounded-xl bg-indigo-50 text-indigo-600">
               <Package className="h-4 w-4" />
             </div>
           </div>
           <div>
-            <p className="text-2xl font-black text-slate-900 font-mono tracking-tight">
+            <p className="text-2xl font-black text-slate-900 font-mono tabular-nums tracking-tight">
               ₨ {totalInventoryValuation > 1000000 ? `${(totalInventoryValuation / 1000000).toFixed(2)}M` : totalInventoryValuation.toLocaleString()}
             </p>
-            <div className="flex items-center gap-1.5 text-xs mt-1 text-slate-500">
-              <span>{products.length} Products ({totalStockUnits} units)</span>
+            <div className="flex items-center justify-between text-[11px] mt-1 text-slate-500 tabular-nums">
+              <span>{products.length} Items ({totalStockUnits} pcs)</span>
+              <span className="font-semibold text-indigo-700">
+                Bought: ₨ {digest.summary.purchasesTotal.toLocaleString()}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* Card 4: Customer Receivables */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2">
+        {/* Card 4: Customer Receivables & Monthly Recovery */}
+        <div
+          onClick={() => onNavigate('installments')}
+          className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2 cursor-pointer hover:border-purple-300 transition"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Receivables</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Receivables &amp; Recovery</span>
             <div className="p-2 rounded-xl bg-purple-50 text-purple-600">
               <CreditCard className="h-4 w-4" />
             </div>
           </div>
           <div>
-            <p className="text-2xl font-black text-slate-900 font-mono tracking-tight">
+            <p className="text-2xl font-black text-slate-900 font-mono tabular-nums tracking-tight">
               ₨ {totalCustomerReceivables.toLocaleString()}
             </p>
-            <div className="flex items-center gap-1.5 text-xs mt-1 text-rose-600 font-semibold">
-              <span>{overdueAccounts.length} Overdue Installments</span>
+            <div className="flex items-center justify-between text-[11px] mt-1 tabular-nums">
+              <span className="text-emerald-700 font-semibold">
+                Recovered: ₨ {monthTotalRecovery.toLocaleString()}
+              </span>
+              <span className="text-rose-600 font-semibold">
+                {overdueAccounts.length} Overdue
+              </span>
             </div>
           </div>
+        </div>
+      </div>
+
+      {exportNotice && (
+        <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-950 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold">
+            <CheckCircle2 className="h-4 w-4 text-blue-600 shrink-0" />
+            <span>{exportNotice}</span>
+          </div>
+          <button type="button" onClick={() => setExportNotice(null)} className="text-blue-700 hover:text-blue-950">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Dedicated Monthly Summary Report Card + Installment Aging Breakdown Widget */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Monthly Summary Report Card (7 cols) */}
+        <section
+          aria-label="Monthly Summary Report"
+          className="xl:col-span-7 rounded-2xl bg-white border border-slate-200 overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="h-4 w-4 text-slate-900 shrink-0" />
+                  <h3 className="text-sm font-black text-slate-900 tracking-tight">
+                    Monthly Summary Report
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  {monthlySummaryReport.periodLabel} · {monthlySummaryReport.salesCount} sales · {monthlySummaryReport.purchasesCount} purchases
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {selectedMonth === liveMonthKey && (
+                  <div className="flex items-center border border-slate-200 bg-slate-50 p-0.5 rounded-lg font-semibold text-slate-600">
+                    <button
+                      type="button"
+                      onClick={() => setSummaryCycleMode('rolling30')}
+                      className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
+                        summaryCycleMode === 'rolling30' ? 'bg-slate-900 text-white' : 'hover:text-slate-900'
+                      }`}
+                    >
+                      30-Day Cycle
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSummaryCycleMode('month')}
+                      className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
+                        summaryCycleMode === 'month' ? 'bg-slate-900 text-white' : 'hover:text-slate-900'
+                      }`}
+                    >
+                      {liveMonthKey}
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handlePrintSummary}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold whitespace-nowrap shrink-0"
+                >
+                  <Printer className="h-3.5 w-3.5 text-slate-700" />
+                  <span>Print Report</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportSummaryExcel}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold whitespace-nowrap shrink-0"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportSummaryCsv}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 3 Primary Aggregated Financial Figures + Net Margin */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 border-b border-slate-200">
+              <div className="p-4 space-y-1">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+                  Total Sales (Net)
+                </span>
+                <p className="text-xl font-black text-slate-900 font-mono tabular-nums">
+                  ₨ {monthlySummaryReport.netSalesTotal.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  Cash ₨ {monthlySummaryReport.cashSalesTotal.toLocaleString()} · Whs ₨ {monthlySummaryReport.wholesaleSalesTotal.toLocaleString()}
+                </p>
+              </div>
+
+              <div className="p-4 space-y-1">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+                  Total Expenses (COGS + Kharch)
+                </span>
+                <p className="text-xl font-black text-rose-700 font-mono tabular-nums">
+                  ₨ {monthlySummaryReport.totalExpenses.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  COGS ₨ {monthlySummaryReport.cogsTotal.toLocaleString()} · Shop Exp ₨ {monthlySummaryReport.operatingExpensesTotal.toLocaleString()}
+                </p>
+              </div>
+
+              <div className="p-4 space-y-1">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+                  Net Profit
+                </span>
+                <p
+                  className={`text-xl font-black font-mono tabular-nums ${
+                    monthlySummaryReport.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {monthlySummaryReport.netProfit >= 0 ? '' : '-'}₨ {Math.abs(monthlySummaryReport.netProfit).toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  Margin {monthlySummaryReport.netMarginPct}% · Gross ₨ {monthlySummaryReport.grossProfit.toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            {/* Operational Breakdown Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-slate-50/70 text-xs">
+              <div className="p-3.5">
+                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block">Stock Purchases</span>
+                <span className="font-mono font-bold text-slate-900 tabular-nums">
+                  ₨ {monthlySummaryReport.netPurchasesTotal.toLocaleString()}
+                </span>
+              </div>
+              <div className="p-3.5">
+                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block">Daily Shop Kharch</span>
+                <span className="font-mono font-bold text-rose-700 tabular-nums">
+                  ₨ {monthlySummaryReport.dailyExpensesTotal.toLocaleString()} ({monthlySummaryReport.dailyExpensesCount})
+                </span>
+              </div>
+              <div className="p-3.5">
+                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block">Recoveries Collected</span>
+                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                  ₨ {monthlySummaryReport.recoveriesIn.toLocaleString()}
+                </span>
+              </div>
+              <div className="p-3.5">
+                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block">Vendor Paid Out</span>
+                <span className="font-mono font-bold text-slate-800 tabular-nums">
+                  ₨ {monthlySummaryReport.vendorPaymentsOut.toLocaleString()}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="px-5 py-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Sales Collection Rate: <strong className="font-mono text-slate-900">{monthlySummaryReport.collectionRatePct}%</strong> · Sales Returns: <strong className="font-mono text-slate-900">₨ {monthlySummaryReport.salesReturnsTotal.toLocaleString()}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('reports')}
+              className="text-blue-700 font-bold hover:underline whitespace-nowrap"
+            >
+              Full Profit &amp; Loss Ledger →
+            </button>
+          </div>
+        </section>
+
+        {/* Installment Aging Breakdown Widget (5 cols) */}
+        <section
+          aria-label="Installment Aging Breakdown"
+          className="xl:col-span-5 rounded-2xl bg-white border border-slate-200 overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-rose-600 shrink-0" />
+                  <h3 className="text-sm font-black text-slate-900 tracking-tight">
+                    Installment Aging Breakdown
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  Month {agingBreakdown.monthKey} · {agingBreakdown.activeAccountsCount} active accounts · As of {agingBreakdown.asOfDate}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('installments')}
+                className="text-xs font-bold text-blue-700 hover:underline whitespace-nowrap shrink-0"
+              >
+                Manage All →
+              </button>
+            </div>
+
+            {/* 3 Semantic Aging Buckets */}
+            <div className="grid grid-cols-3 divide-x divide-slate-200 border-b border-slate-200 text-xs">
+              <button
+                type="button"
+                onClick={() => setAgingTab(prev => (prev === 'overdue' ? 'all' : 'overdue'))}
+                className={`p-3.5 text-left transition ${
+                  agingTab === 'overdue' ? 'bg-rose-50' : 'hover:bg-slate-50'
+                }`}
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block">
+                  Overdue
+                </span>
+                <p className="text-base font-black text-rose-700 font-mono tabular-nums mt-0.5">
+                  ₨ {agingBreakdown.overdue.amount.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                  {agingBreakdown.overdue.count} qist · {agingBreakdown.overdue.accountsCount} A/C
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAgingTab(prev => (prev === 'dueToday' ? 'all' : 'dueToday'))}
+                className={`p-3.5 text-left transition ${
+                  agingTab === 'dueToday' ? 'bg-amber-50' : 'hover:bg-slate-50'
+                }`}
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">
+                  Due Today
+                </span>
+                <p className="text-base font-black text-amber-700 font-mono tabular-nums mt-0.5">
+                  ₨ {agingBreakdown.dueToday.amount.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                  {agingBreakdown.dueToday.count} qist · {agingBreakdown.dueToday.accountsCount} A/C
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAgingTab(prev => (prev === 'upcoming' ? 'all' : 'upcoming'))}
+                className={`p-3.5 text-left transition ${
+                  agingTab === 'upcoming' ? 'bg-emerald-50' : 'hover:bg-slate-50'
+                }`}
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                  Upcoming (Mo)
+                </span>
+                <p className="text-base font-black text-emerald-700 font-mono tabular-nums mt-0.5">
+                  ₨ {agingBreakdown.upcoming.amount.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                  {agingBreakdown.upcoming.count} qist · {agingBreakdown.upcoming.accountsCount} A/C
+                </p>
+              </button>
+            </div>
+
+            {/* Proportional Collection Progress Bar */}
+            {(() => {
+              const totalBar =
+                agingBreakdown.overdue.amount +
+                  agingBreakdown.dueToday.amount +
+                  agingBreakdown.upcoming.amount +
+                  agingBreakdown.collectedThisMonth || 1;
+              const pctOverdue = (agingBreakdown.overdue.amount / totalBar) * 100;
+              const pctToday = (agingBreakdown.dueToday.amount / totalBar) * 100;
+              const pctUpcoming = (agingBreakdown.upcoming.amount / totalBar) * 100;
+              const pctCollected = (agingBreakdown.collectedThisMonth / totalBar) * 100;
+              return (
+                <div className="px-4 py-3 border-b border-slate-200 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span>Collected This Month ({agingBreakdown.collectedThisMonthCount})</span>
+                    <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                      ₨ {agingBreakdown.collectedThisMonth.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex">
+                    {pctCollected > 0 && <div className="bg-emerald-600 h-full" style={{ width: `${pctCollected}%` }} />}
+                    {pctUpcoming > 0 && <div className="bg-blue-500 h-full" style={{ width: `${pctUpcoming}%` }} />}
+                    {pctToday > 0 && <div className="bg-amber-500 h-full" style={{ width: `${pctToday}%` }} />}
+                    {pctOverdue > 0 && <div className="bg-rose-600 h-full" style={{ width: `${pctOverdue}%` }} />}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Aging Schedule High-Density Rows */}
+            <div className="max-h-52 overflow-y-auto divide-y divide-slate-100">
+              {visibleAgingItems.length === 0 ? (
+                <p className="py-8 px-4 text-center text-xs text-slate-500">
+                  No pending installments in this aging filter for {agingBreakdown.monthKey}.
+                </p>
+              ) : (
+                visibleAgingItems.slice(0, 8).map((item, idx) => (
+                  <button
+                    key={`${item.accountId}-${item.installmentNumber}-${idx}`}
+                    type="button"
+                    onClick={() => onNavigate('installments')}
+                    className="w-full px-4 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 truncate">
+                        <span className="font-mono text-indigo-700">{item.accountNumber}</span> · {item.customerName}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {item.productName} · Qist #{item.installmentNumber} · Due <span className="font-mono">{item.dueDate}</span>
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="font-mono font-bold text-slate-900 tabular-nums">
+                        ₨ {item.amount.toLocaleString()}
+                      </p>
+                      <p
+                        className={`text-[10px] font-bold font-mono tabular-nums ${
+                          item.bucket === 'overdue'
+                            ? 'text-rose-700'
+                            : item.bucket === 'dueToday'
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {item.bucket === 'overdue'
+                          ? `${item.daysDelta}d overdue`
+                          : item.bucket === 'dueToday'
+                          ? 'Due Today'
+                          : `In ${item.daysDelta}d`}
+                      </p>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between text-[11px] text-slate-600">
+            <span>Month + Overdue Pending Total</span>
+            <span className="font-mono font-bold text-slate-900 tabular-nums">
+              ₨ {agingBreakdown.totalScheduledPending.toLocaleString()}
+            </span>
+          </div>
+        </section>
+      </div>
+
+      {/* Saved Software & DWR Oracle Backup Data Vault Strip */}
+      <div className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <div className="text-xs">
+            <h3 className="font-black text-slate-900">
+              All Software &amp; Client DWR Data Safely Saved &amp; Exportable
+            </h3>
+            <p className="text-slate-600 mt-0.5 tabular-nums">
+              {oracleMigration
+                ? `DWR Vault Active: ${oracleMigration.counts.activities} AL_ACTIVITY · ${oracleMigration.counts.forms || 0} FORM A/Cs · ${oracleMigration.counts.recoverySlips || 0} SLIP_DTL · ${oracleMigration.counts.debits || 0} DEBIT · ${oracleMigration.counts.auditTables || 0} Tables`
+                : 'IndexedDB + Local Server + Cloud Firestore ERP storage active'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => onNavigate('audit')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold text-slate-800 whitespace-nowrap shrink-0"
+          >
+            <Database className="h-3.5 w-3.5 text-indigo-600" />
+            <span>View All Saved Data</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportDwrExcel}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 font-bold text-white whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            <span>Export All DWR (.xlsx)</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportFullBackup}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 font-bold text-slate-800 whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Full ERP Backup (.xlsx)</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSyncDwrCloud}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 font-bold text-blue-800 whitespace-nowrap shrink-0"
+          >
+            <span>Sync Cloud</span>
+          </button>
+        </div>
+      </div>
+
+      {/* All Software Operations This Month (8-Module Live Breakdown) */}
+      <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-black text-slate-900 tracking-tight">
+              Everything Happening in Software ({selectedMonth === 'all' ? 'All Time' : formatMonthLabel(selectedMonth)})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Every transaction across Cash Sales, Wholesale, Installments, Recovery, Purchases, Vendors, Expenses &amp; Catalog — click any card to open.
+            </p>
+          </div>
+          <span className="text-[11px] font-mono font-bold text-slate-500 tabular-nums">
+            Lifetime Cash Drawer Total Kharch: ₨ {dailyShopExpensesTotal.toLocaleString()}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <button
+            type="button"
+            onClick={() => openForm('Sale Invoice')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Cash Sales</span>
+              <ShoppingBag className="h-3.5 w-3.5 text-blue-600" />
+            </div>
+            <p className="text-base font-black text-slate-900 font-mono tabular-nums">
+              ₨ {digest.summary.cashSalesTotal.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {digest.summary.cashSalesCount} invoice(s) • Paid ₨ {digest.summary.cashSalesPaid.toLocaleString()}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openForm('Wholesale')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Wholesale / Khata</span>
+              <TrendingUp className="h-3.5 w-3.5 text-indigo-600" />
+            </div>
+            <p className="text-base font-black text-indigo-800 font-mono tabular-nums">
+              ₨ {digest.summary.wholesaleTotal.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {digest.summary.wholesaleCount} bill(s) • Udhar ₨ {digest.summary.wholesaleCredit.toLocaleString()}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('installments')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Installment Plans</span>
+              <CreditCard className="h-3.5 w-3.5 text-emerald-600" />
+            </div>
+            <p className="text-base font-black text-emerald-800 font-mono tabular-nums">
+              ₨ {digest.summary.installmentsTotalValue.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {digest.summary.installmentsCreatedCount} new plan(s) • Adv ₨ {digest.summary.installmentsDownPayment.toLocaleString()}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('installments')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-teal-300 hover:bg-teal-50/40 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Qist &amp; Wasooli In</span>
+              <HandCoins className="h-3.5 w-3.5 text-teal-600" />
+            </div>
+            <p className="text-base font-black text-teal-800 font-mono tabular-nums">
+              ₨ {monthTotalRecovery.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {digest.summary.installmentRecoveryCount} Qist · {digest.summary.khataWasooliCount} Khata receipts
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('purchases')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-amber-300 hover:bg-amber-50/40 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Stock Purchases</span>
+              <Truck className="h-3.5 w-3.5 text-amber-600" />
+            </div>
+            <p className="text-base font-black text-slate-900 font-mono tabular-nums">
+              ₨ {digest.summary.purchasesTotal.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {digest.summary.purchasesCount} invoice(s) • Payable ₨ {digest.summary.purchasesCredit.toLocaleString()}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('suppliers')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Vendor Payments</span>
+              <DollarSign className="h-3.5 w-3.5 text-purple-600" />
+            </div>
+            <p className="text-base font-black text-purple-800 font-mono tabular-nums">
+              ₨ {digest.summary.vendorPaymentsTotal.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {digest.summary.vendorPaymentsCount} payment voucher(s)
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('accounting')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-rose-300 hover:bg-rose-50/40 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Daily Expenses</span>
+              <Receipt className="h-3.5 w-3.5 text-rose-600" />
+            </div>
+            <p className="text-base font-black text-rose-700 font-mono tabular-nums">
+              ₨ {digest.summary.dailyExpensesTotal.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {digest.summary.dailyExpensesCount} expense voucher(s)
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('inventory')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 hover:border-slate-400 hover:bg-slate-50 transition space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-500 font-semibold">
+              <span>Catalog &amp; Returns</span>
+              <Package className="h-3.5 w-3.5 text-slate-700" />
+            </div>
+            <p className="text-base font-black text-slate-900 font-mono tabular-nums">
+              {digest.summary.catalogChangesCount + digest.summary.stockMovementsCount} updates
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              Returns: ₨ {(digest.summary.salesReturnsTotal + digest.summary.purchaseReturnsTotal).toLocaleString()}
+            </p>
+          </button>
+        </div>
+      </div>
+
+      {/* Complete Software Activity Stream (Full-Month Live Log) */}
+      <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Activity className="h-4 w-4 text-emerald-600 shrink-0" />
+              <h3 className="text-sm font-black text-slate-900 tracking-tight">
+                Live Software Activity Feed ({filteredActivities.length})
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Every action performed anywhere in the software during {selectedMonth === 'all' ? 'all history' : formatMonthLabel(selectedMonth)} appears here automatically.
+            </p>
+          </div>
+
+          <div className="relative">
+            <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={activitySearch}
+              onChange={e => setActivitySearch(e.target.value)}
+              placeholder="Search any action, party, item, ref #..."
+              className="rounded-xl border border-slate-200 pl-8 pr-3 py-1.5 text-xs w-full sm:w-64 focus:outline-none focus:border-blue-600"
+            />
+          </div>
+        </div>
+
+        <div className="px-5 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-1.5 text-xs bg-slate-50/60">
+          {(
+            [
+              'All',
+              'Sales & Wholesale',
+              'Purchases & Vendors',
+              'Installments & Recovery',
+              'Cash & Expenses',
+              'Catalog & Stock',
+              'System & Other',
+            ] as const
+          ).map(cat => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setActivityCategoryFilter(cat)}
+              className={`px-2.5 py-1 rounded-lg font-semibold transition whitespace-nowrap ${
+                activityCategoryFilter === cat
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {cat} ({activityCategoryCounts[cat] || 0})
+            </button>
+          ))}
+        </div>
+
+        <div className="overflow-x-auto max-h-96 overflow-y-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200 sticky top-0">
+              <tr>
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4">Type</th>
+                <th className="py-3 px-4">Ref #</th>
+                <th className="py-3 px-4">Party / Item &amp; Details</th>
+                <th className="py-3 px-4 text-right">Amount</th>
+                <th className="py-3 px-4">By</th>
+                <th className="py-3 px-4 text-right">Module</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredActivities.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 px-4 text-center text-slate-500">
+                    No software activity recorded for this month/filter yet. Every invoice, purchase, installment, recovery, expense, and item update will appear here automatically.
+                  </td>
+                </tr>
+              ) : (
+                filteredActivities.map(act => (
+                  <tr key={act.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                      {act.date}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                          act.direction === 'in'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : act.direction === 'out'
+                            ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                            : 'bg-slate-100 text-slate-700 border border-slate-200'
+                        }`}
+                      >
+                        {act.badgeLabel}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 font-mono font-semibold text-blue-700 whitespace-nowrap">
+                      {act.refNumber}
+                    </td>
+                    <td className="py-3 px-4 max-w-md">
+                      <p className="font-bold text-slate-900 truncate" title={act.title}>
+                        {act.title} — <span className="font-semibold text-slate-700">{act.partyOrItem}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate" title={act.details}>
+                        {act.details}
+                      </p>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold tabular-nums whitespace-nowrap">
+                      {act.amount > 0 ? (
+                        <span className={act.direction === 'out' ? 'text-rose-700' : 'text-emerald-700'}>
+                          {act.direction === 'out' ? '-' : '+'}₨ {act.amount.toLocaleString()}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                      {act.actor}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(act.targetModule)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-[11px]"
+                      >
+                        Open →
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -538,11 +1473,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <select
-              value={selectedFormMonth}
-              onChange={e => setSelectedFormMonth(e.target.value)}
+              value={selectedMonth}
+              onChange={e => setSelectedMonth(e.target.value)}
               className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-800"
             >
-              {availableFormMonths.map(mk => (
+              {availableMonths.map(mk => (
                 <option key={mk} value={mk}>
                   Month: {mk}
                 </option>
@@ -723,6 +1658,179 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* Dynamic 30-Day Cycle Trend Graph: Daily Sales & Installment Collections */}
+      <div className="rounded-2xl bg-white p-5 border border-slate-200 shadow-2xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-emerald-600 shrink-0" />
+              <h3 className="text-sm font-black text-slate-900 tracking-tight">
+                30-Day Cycle: Daily Sales &amp; Installment Collections
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Day-by-day showroom Cash/Wholesale Sales vs Installment Collections (Down Payments + Monthly Qist Receipts)
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                <span className="h-2.5 w-2.5 rounded-full bg-blue-600 inline-block" />
+                Daily Sales
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 inline-block" />
+                Installment Collections
+              </span>
+            </div>
+
+            {selectedMonth === liveMonthKey && (
+              <div className="flex items-center bg-slate-100 p-1 rounded-xl font-semibold text-slate-600">
+                <button
+                  type="button"
+                  onClick={() => setTrendMode('rolling30')}
+                  className={`px-2.5 py-1 rounded-lg transition whitespace-nowrap ${
+                    trendMode === 'rolling30' ? 'bg-white text-slate-900 shadow-2xs' : 'hover:text-slate-900'
+                  }`}
+                >
+                  Last 30 Days
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrendMode('month')}
+                  className={`px-2.5 py-1 rounded-lg transition whitespace-nowrap ${
+                    trendMode === 'month' ? 'bg-white text-slate-900 shadow-2xs' : 'hover:text-slate-900'
+                  }`}
+                >
+                  Month ({liveMonthKey})
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+          <div>
+            <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Period Sales</span>
+            <p className="font-black text-blue-700 font-mono text-sm tabular-nums">
+              ₨ {dailyTrendStats.totalSales30.toLocaleString()}
+            </p>
+          </div>
+          <div>
+            <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Installment Collections</span>
+            <p className="font-black text-emerald-700 font-mono text-sm tabular-nums">
+              ₨ {dailyTrendStats.totalCollections30.toLocaleString()}
+            </p>
+          </div>
+          <div>
+            <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Combined Turnover</span>
+            <p className="font-black text-slate-900 font-mono text-sm tabular-nums">
+              ₨ {dailyTrendStats.combinedInflow30.toLocaleString()}
+            </p>
+          </div>
+          <div>
+            <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Peak Day</span>
+            <p className="font-bold text-slate-800 text-xs tabular-nums truncate">
+              {dailyTrendStats.peakDay && (dailyTrendStats.peakDay.dailySales + dailyTrendStats.peakDay.installmentCollections) > 0
+                ? `${dailyTrendStats.peakDay.dayLabel} (₨ ${(dailyTrendStats.peakDay.dailySales + dailyTrendStats.peakDay.installmentCollections).toLocaleString()})`
+                : 'No Activity Yet'}
+            </p>
+          </div>
+        </div>
+
+        <div className="w-full min-w-0 h-64 pt-1">
+          <ResponsiveContainer width="100%" height={240} minWidth={0} initialDimension={{ width: 640, height: 240 }}>
+            <AreaChart data={daily30TrendData} margin={{ top: 10, right: 12, left: -10, bottom: 0 }}>
+              <defs>
+                <linearGradient id="gradDailySales" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#2563eb" stopOpacity={0.28} />
+                  <stop offset="95%" stopColor="#2563eb" stopOpacity={0.02} />
+                </linearGradient>
+                <linearGradient id="gradInstCollections" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
+                  <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+              <XAxis
+                dataKey="dayLabel"
+                stroke="#94a3b8"
+                fontSize={10}
+                tickLine={false}
+                axisLine={{ stroke: '#e2e8f0' }}
+                minTickGap={18}
+              />
+              <YAxis
+                stroke="#94a3b8"
+                fontSize={10}
+                tickLine={false}
+                axisLine={false}
+                tickFormatter={(val: number) =>
+                  val >= 1000000
+                    ? `${(val / 1000000).toFixed(1)}M`
+                    : val >= 1000
+                      ? `${(val / 1000).toFixed(0)}k`
+                      : `${val}`
+                }
+              />
+              <Tooltip
+                content={({ active, payload }) => {
+                  if (!active || !payload || !payload.length) return null;
+                  const pt = payload[0].payload;
+                  return (
+                    <div className="bg-slate-900/95 backdrop-blur-xs text-white p-3 rounded-xl shadow-xl border border-slate-700 text-xs min-w-52 space-y-1.5 z-50">
+                      <div className="font-bold text-slate-200 border-b border-slate-700 pb-1 flex items-center justify-between">
+                        <span>{pt.dayLabel}</span>
+                        <span className="text-[10px] text-slate-400 font-mono">{pt.date}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-blue-300">
+                        <span>Daily Sales ({pt.salesCount}):</span>
+                        <span className="font-bold font-mono tabular-nums">₨ {(pt.dailySales || 0).toLocaleString()}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-400 text-[11px]">
+                        <span>Cash / Wholesale:</span>
+                        <span className="font-mono tabular-nums">
+                          ₨ {(pt.cashSales || 0).toLocaleString()} / ₨ {(pt.wholesaleSales || 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-emerald-300 pt-1 border-t border-slate-800">
+                        <span>Installment Collections ({pt.collectionsCount}):</span>
+                        <span className="font-bold font-mono tabular-nums">₨ {(pt.installmentCollections || 0).toLocaleString()}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-400 text-[11px]">
+                        <span>Qist / Advance:</span>
+                        <span className="font-mono tabular-nums">
+                          ₨ {(pt.installmentQist || 0).toLocaleString()} / ₨ {(pt.installmentDownPayments || 0).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              <Area
+                type="monotone"
+                dataKey="dailySales"
+                name="Daily Sales"
+                stroke="#2563eb"
+                strokeWidth={2}
+                fillOpacity={1}
+                fill="url(#gradDailySales)"
+              />
+              <Area
+                type="monotone"
+                dataKey="installmentCollections"
+                name="Installment Collections"
+                stroke="#10b981"
+                strokeWidth={2}
+                fillOpacity={1}
+                fill="url(#gradInstCollections)"
+              />
+            </AreaChart>
+          </ResponsiveContainer>
         </div>
       </div>
 
@@ -1270,6 +2378,117 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+      </div>
+
+      {/* Dedicated Printable A4 Monthly Summary & Installment Aging Report */}
+      <div id="monthly-summary-print-sheet" className="print-only printable-area bg-white text-slate-900 p-6 space-y-5">
+        <div className="border-b-2 border-slate-900 pb-3 flex items-start justify-between">
+          <div>
+            <h1 className="text-xl font-black tracking-tight">{showroomSettings.showroomName}</h1>
+            <p className="text-xs text-slate-600">
+              {showroomSettings.address}, {showroomSettings.city} · Phone: {showroomSettings.phone}
+            </p>
+          </div>
+          <div className="text-right text-xs">
+            <p className="font-black uppercase tracking-wider">Monthly Summary &amp; Aging Report</p>
+            <p className="text-slate-600">{monthlySummaryReport.periodLabel}</p>
+            <p className="font-mono text-[11px] text-slate-500">Printed {todayStr}</p>
+          </div>
+        </div>
+
+        <table className="w-full text-xs border border-slate-300">
+          <thead className="bg-slate-100 border-b border-slate-300 font-bold uppercase text-[10px]">
+            <tr>
+              <th className="py-2 px-3 text-left">Metric</th>
+              <th className="py-2 px-3 text-right">Amount / Value</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200">
+            <tr>
+              <td className="py-2 px-3 font-semibold">Cash Sales ({monthlySummaryReport.salesCount} total bills)</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.cashSalesTotal.toLocaleString()}</td>
+            </tr>
+            <tr>
+              <td className="py-2 px-3 font-semibold">Wholesale / Credit Sales</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.wholesaleSalesTotal.toLocaleString()}</td>
+            </tr>
+            <tr>
+              <td className="py-2 px-3 font-semibold">Sales Returns</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.salesReturnsTotal.toLocaleString()}</td>
+            </tr>
+            <tr className="bg-slate-50 font-bold">
+              <td className="py-2 px-3">Net Sales Total</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.netSalesTotal.toLocaleString()}</td>
+            </tr>
+            <tr>
+              <td className="py-2 px-3">Cost of Goods Sold (COGS)</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.cogsTotal.toLocaleString()}</td>
+            </tr>
+            <tr>
+              <td className="py-2 px-3">Daily Shop &amp; Operating Expenses</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.operatingExpensesTotal.toLocaleString()}</td>
+            </tr>
+            <tr className="bg-slate-50 font-bold">
+              <td className="py-2 px-3">Total Expenses (COGS + Operating)</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.totalExpenses.toLocaleString()}</td>
+            </tr>
+            <tr className="bg-slate-100 font-black">
+              <td className="py-2.5 px-3">Net Profit ({monthlySummaryReport.netMarginPct}% margin)</td>
+              <td className="py-2.5 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.netProfit.toLocaleString()}</td>
+            </tr>
+            <tr>
+              <td className="py-2 px-3">Net Stock Purchases</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.netPurchasesTotal.toLocaleString()}</td>
+            </tr>
+            <tr>
+              <td className="py-2 px-3">Installment &amp; Khata Recoveries In</td>
+              <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {monthlySummaryReport.recoveriesIn.toLocaleString()}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div>
+          <h2 className="text-xs font-black uppercase tracking-wider mb-2">
+            Installment Aging Breakdown ({agingBreakdown.monthKey} · As of {agingBreakdown.asOfDate})
+          </h2>
+          <table className="w-full text-xs border border-slate-300">
+            <thead className="bg-slate-100 border-b border-slate-300 font-bold uppercase text-[10px]">
+              <tr>
+                <th className="py-2 px-3 text-left">Aging Bucket</th>
+                <th className="py-2 px-3 text-right">Installments</th>
+                <th className="py-2 px-3 text-right">Accounts</th>
+                <th className="py-2 px-3 text-right">Total Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              <tr>
+                <td className="py-2 px-3 font-bold">Overdue</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.overdue.count}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.overdue.accountsCount}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {agingBreakdown.overdue.amount.toLocaleString()}</td>
+              </tr>
+              <tr>
+                <td className="py-2 px-3 font-bold">Due Today</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.dueToday.count}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.dueToday.accountsCount}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {agingBreakdown.dueToday.amount.toLocaleString()}</td>
+              </tr>
+              <tr>
+                <td className="py-2 px-3 font-bold">Upcoming (Current Month)</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.upcoming.count}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.upcoming.accountsCount}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {agingBreakdown.upcoming.amount.toLocaleString()}</td>
+              </tr>
+              <tr className="bg-slate-50 font-bold">
+                <td className="py-2 px-3">Collected This Month</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.collectedThisMonthCount}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">{agingBreakdown.activeAccountsCount}</td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums">₨ {agingBreakdown.collectedThisMonth.toLocaleString()}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
   );
 };

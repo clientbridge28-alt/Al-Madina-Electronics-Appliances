@@ -607,3 +607,205 @@ export async function parseBackupWorkbookForRestore(file: File): Promise<{
   return parseBackupWorkbookBuffer(buffer);
 }
 
+// ---------------- MONTHLY SUMMARY & DWR DATA EXPORTS ----------------
+
+import type {
+  InstallmentAgingBreakdown,
+  MonthlyCycleSummaryReport,
+} from '../types/erp';
+import type { OracleMigrationSnapshot } from './oracleDumpMigration';
+
+export function buildMonthlySummaryWorkbook(
+  report: MonthlyCycleSummaryReport,
+  aging?: InstallmentAgingBreakdown
+): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  const summaryRows = [
+    { Metric: 'Report Period', Value: report.periodLabel },
+    { Metric: 'Start Date', Value: report.startDate || 'All Time' },
+    { Metric: 'End Date', Value: report.endDate || 'All Time' },
+    { Metric: 'Total Sales Invoices', Value: report.salesCount },
+    { Metric: 'Cash / Retail Sales (PKR)', Value: report.cashSalesTotal },
+    { Metric: 'Wholesale / Credit Sales (PKR)', Value: report.wholesaleSalesTotal },
+    { Metric: 'Gross Sales (PKR)', Value: report.grossSalesTotal },
+    { Metric: 'Sales Returns (PKR)', Value: report.salesReturnsTotal },
+    { Metric: 'Net Sales (PKR)', Value: report.netSalesTotal },
+    { Metric: 'Cost of Goods Sold - COGS (PKR)', Value: report.cogsTotal },
+    { Metric: 'Gross Profit (PKR)', Value: report.grossProfit },
+    { Metric: 'Daily Shop Expenses (PKR)', Value: report.dailyExpensesTotal },
+    { Metric: 'Other Operating Expenses (PKR)', Value: report.otherExpensesTotal },
+    { Metric: 'Total Expenses [COGS + Operating] (PKR)', Value: report.totalExpenses },
+    { Metric: 'Net Profit (PKR)', Value: report.netProfit },
+    { Metric: 'Net Margin (%)', Value: report.netMarginPct },
+    { Metric: 'Stock Purchases (PKR)', Value: report.purchasesTotal },
+    { Metric: 'Purchase Returns (PKR)', Value: report.purchaseReturnsTotal },
+    { Metric: 'Installment & Khata Recoveries In (PKR)', Value: report.recoveriesIn },
+    { Metric: 'Vendor Payments Out (PKR)', Value: report.vendorPaymentsOut },
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Monthly_Summary');
+
+  if (aging) {
+    const agingSummary = [
+      { Bucket: 'Overdue (Prior to Today)', Count: aging.overdue.count, Accounts: aging.overdue.accountsCount, 'Amount (PKR)': aging.overdue.amount },
+      { Bucket: 'Due Today', Count: aging.dueToday.count, Accounts: aging.dueToday.accountsCount, 'Amount (PKR)': aging.dueToday.amount },
+      { Bucket: 'Upcoming (Current Month)', Count: aging.upcoming.count, Accounts: aging.upcoming.accountsCount, 'Amount (PKR)': aging.upcoming.amount },
+      { Bucket: 'Collected This Month', Count: aging.collectedThisMonthCount, Accounts: aging.activeAccountsCount, 'Amount (PKR)': aging.collectedThisMonth },
+    ];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(agingSummary), 'Aging_Summary');
+
+    const agingRows = aging.allItems.map(item => ({
+      'Bucket': item.bucket.toUpperCase(),
+      'A/C #': item.accountNumber,
+      'Customer': item.customerName,
+      'Phone': item.customerPhone,
+      'Product': item.productName,
+      'Qist #': item.installmentNumber,
+      'Due Date': item.dueDate,
+      'Amount (PKR)': item.amount,
+      'Days Delta': item.daysDelta,
+    }));
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(agingRows.length > 0 ? agingRows : [{ Status: 'No Pending Dues in Cycle' }]),
+      'Installment_Schedule'
+    );
+  }
+
+  return wb;
+}
+
+export function exportMonthlySummaryWorkbook(
+  report: MonthlyCycleSummaryReport,
+  aging?: InstallmentAgingBreakdown
+): string {
+  const wb = buildMonthlySummaryWorkbook(report, aging);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const fileName = `WR_Monthly_Summary_${report.monthKey}_${stamp}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  return fileName;
+}
+
+export function exportMonthlySummaryToCSV(report: MonthlyCycleSummaryReport): void {
+  const rows = [
+    {
+      Period: report.periodLabel,
+      Sales_Count: report.salesCount,
+      Cash_Sales_PKR: report.cashSalesTotal,
+      Wholesale_Sales_PKR: report.wholesaleSalesTotal,
+      Sales_Returns_PKR: report.salesReturnsTotal,
+      Net_Sales_PKR: report.netSalesTotal,
+      COGS_PKR: report.cogsTotal,
+      Daily_Expenses_PKR: report.dailyExpensesTotal,
+      Operating_Expenses_PKR: report.operatingExpensesTotal,
+      Total_Expenses_PKR: report.totalExpenses,
+      Net_Profit_PKR: report.netProfit,
+      Net_Margin_Pct: report.netMarginPct,
+      Purchases_PKR: report.purchasesTotal,
+      Recoveries_In_PKR: report.recoveriesIn,
+    },
+  ];
+  exportCollectionToCSV(rows, `WR_Monthly_Summary_${report.monthKey}`);
+}
+
+export function buildDwrMigrationWorkbook(migration: OracleMigrationSnapshot): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+
+  const formsRows = (migration.alChanges?.forms || []).map(f => ({
+    'A/C #': f.acno,
+    'Old A/C': f.oldAcc || '',
+    'Form Date': f.date1,
+    'Type': f.typeForm,
+    'Customer': f.cname,
+    'Father Name': f.cfname || '',
+    'Mobile': f.cmobile,
+    'NIC': f.cnewnic,
+    'Address': f.cresadd,
+    'Item': f.mixItem,
+    'Total (PKR)': f.total,
+    'Advance (PKR)': f.advance,
+    'Monthly (PKR)': f.noOfMonth > 0 ? Math.round((f.total - f.advance) / f.noOfMonth) : 0,
+    'Months': f.noOfMonth,
+    'Sector': f.sector,
+    'Guarantor 1': f.g1Name,
+    'Guarantor 1 Phone': f.g1Phres,
+    'Guarantor 2': f.g2Name,
+    'Guarantor 2 Phone': f.g2Phoff,
+    'Commitment': f.commitment,
+    'Ref Officer': f.refName,
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(formsRows.length > 0 ? formsRows : [{ _empty: true }]),
+    'DWR_FORM_Accounts'
+  );
+
+  const slipRows = (migration.alChanges?.recoverySlips || []).map(s => ({
+    'Slip #': s.slip,
+    'SR #': s.srno,
+    'A/C #': s.acno,
+    'Date': s.date1,
+    'Customer': s.cname,
+    'Address': s.address,
+    'Amount (PKR)': s.amount,
+    'Collector': s.refRcv,
+    'Remarks / Item': s.remarks,
+    'DWR User': s.userName,
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(slipRows.length > 0 ? slipRows : [{ _empty: true }]),
+    'DWR_SLIP_DTL_Recoveries'
+  );
+
+  const debitRows = (migration.alChanges?.debits || []).map(d => ({
+    'A/C #': d.acno,
+    'Due Date': d.dudate,
+    'Monthly (PKR)': d.monthly,
+    'Action': d.action,
+    'Active Schedule': d.netActive ? 'YES' : 'DELETED',
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(debitRows.length > 0 ? debitRows : [{ _empty: true }]),
+    'DWR_DEBIT_Schedules'
+  );
+
+  const actRows = (migration.activities || []).map(a => ({
+    'Seq #': a.sequenceNo,
+    'UCODE': a.ucode,
+    'Operator': a.userName,
+    'Branch': a.branchCode,
+    'Form Path': a.formPath,
+    'Action': a.action,
+    'Module': a.mappedModule,
+    'Request Hash': a.requestId,
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(actRows.length > 0 ? actRows : [{ _empty: true }]),
+    'DWR_AL_ACTIVITY'
+  );
+
+  const auditRows = (migration.auditTables || []).map(t => ({
+    'Table Name': t.tableName,
+    'Status': t.status,
+    'Details': t.details,
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(auditRows.length > 0 ? auditRows : [{ _empty: true }]),
+    'DWR_AL_AUDIT_SETUP'
+  );
+
+  return wb;
+}
+
+export function exportDwrMigrationWorkbook(migration: OracleMigrationSnapshot): string {
+  const wb = buildDwrMigrationWorkbook(migration);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const fileName = `WR_DWR_Saved_Records_${stamp}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  return fileName;
+}
+
+
