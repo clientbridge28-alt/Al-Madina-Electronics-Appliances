@@ -69,6 +69,28 @@ import {
 import {
   PROVIDED_DWR_BACKUP_DUMP,
   PROVIDED_DWR_COMPLETE_DUMP,
+  PROVIDED_DWR_TRAIL_BAL_PARTIES,
+  PROVIDED_DWR_STOCK_ITEMS,
+  PROVIDED_DWR_DEALER_RECEIPTS,
+  PROVIDED_DWR_PURCHASE_RECORDS,
+  PROVIDED_DWR_TARGETS,
+  PROVIDED_DWR_CHEQUES,
+  PROVIDED_DWR_SALE_RETURNS,
+  PROVIDED_DWR_EXTENDED_SUMMARY,
+  PROVIDED_DWR_REC_DEALER_NAMES,
+  PROVIDED_DWR_CASH_INVOICES,
+  PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH4_SUMMARY,
+  PROVIDED_DWR_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH5_FORMS,
+  PROVIDED_DWR_BATCH5_SLIPS,
+  PROVIDED_DWR_BATCH5_DEBITS,
+  PROVIDED_DWR_BATCH5_PUR_MST,
+  PROVIDED_DWR_BATCH5_PUR_DTL,
+  PROVIDED_DWR_BRANCHES,
+  PROVIDED_DWR_APP_FORMS,
+  PROVIDED_DWR_BATCH5_SUMMARY,
   fetchOracleMigrationFromServer,
   idbLoadOracleMigrationSnapshot,
   idbSaveOracleMigrationSnapshot,
@@ -4981,7 +5003,7 @@ export function ingestOracleDumpMigration(
         remainingBalance: financed,
         status: financed === 0 ? 'Completed' : 'Active',
         schedule,
-        notes: `DWR Form ${form.acno}${form.oldAcc ? ` | Old A/C: ${form.oldAcc}` : ''} | Orig Tenure: ${form.noOfMonth}m${form.commitment ? ` | Commitment: ${form.commitment}` : ''}`.slice(0, 500),
+        notes: `DWR Form ${form.acno}${form.oldAcc ? ` | Old A/C: ${form.oldAcc}` : ''}${form.engNo ? ` | Engine: ${form.engNo}` : ''}${form.chNo ? ` | Chassis: ${form.chNo}` : ''} | Orig Tenure: ${form.noOfMonth}m${form.commitment ? ` | Commitment: ${form.commitment}` : ''}`.slice(0, 500),
         updatedAt: nowIso,
       };
       db.installments.unshift(acc);
@@ -5070,6 +5092,7 @@ export function ingestOracleDumpMigration(
     const totalSlipAmount = roundMoney(group.reduce((s, r) => s + roundMoney(Math.max(0, r.amount || 0)), 0));
     const createdDate = (primary.date1 || baseAuditTs.slice(0, 10)).slice(0, 10);
 
+    const hasOpeningCustVch = db.vouchers.some(v => v.id === sanitizeDocId(`VCH-OP-DWR-SLIP-${acno}`));
     if (!db.customers.some(c => c.id === custId)) {
       const cust: Customer & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
         id: custId,
@@ -5126,6 +5149,35 @@ export function ingestOracleDumpMigration(
       const vchId = sanitizeDocId(`VCH-DWR-SLIP-${slip.slip}-${slip.srno}`);
       if (!db.vouchers.some(v => v.id === vchId)) {
         const slipDate = (slip.date1 || createdDate).slice(0, 10);
+        // Additive future-batch safety: if customer already existed before this slip batch, record matching opening receivable
+        if (hasOpeningCustVch && amt > 0) {
+          const adjId = sanitizeDocId(`VCH-OP-DWR-SLIP-${slip.slip}-${slip.srno}`);
+          if (!db.vouchers.some(v => v.id === adjId)) {
+            const adjVch: Voucher & { orgId?: string; createdByUid?: string } = {
+              id: adjId,
+              orgId: ORG_ID,
+              createdByUid: uid,
+              voucherNumber: `OP-S${slip.srno}`.slice(0, 64),
+              voucherType: 'Journal Voucher',
+              date: slipDate,
+              partyType: 'Customer',
+              partyId: custId,
+              partyName: slip.cname.slice(0, 180),
+              amount: amt,
+              entries: [
+                { accountId: ACCOUNT_IDS.INSTALLMENT_RECEIVABLE, accountName: 'Installment Receivables Portfolio', debit: amt, credit: 0 },
+                { accountId: ACCOUNT_IDS.RETAINED_EARNINGS, accountName: 'Retained Earnings', debit: 0, credit: amt },
+              ],
+              narration: `Additive DWR prior receivable for Slip #${slip.slip} (A/C ${acno}, SR#${slip.srno})`.slice(0, 500),
+              createdBy: 'Oracle DWR Migration',
+              status: 'Posted',
+              sourceRef: sanitizeDocId(`DWR-SLIP-OP-${slip.srno}`),
+            };
+            db.accounts = applyVoucherToAccounts(db.accounts, adjVch.entries);
+            db.vouchers.unshift(adjVch);
+            batchOps.push({ collection: 'vouchers', id: adjVch.id, data: adjVch });
+          }
+        }
         const rcvVch: Voucher & { orgId?: string; createdByUid?: string } = {
           id: vchId,
           orgId: ORG_ID,
@@ -5154,12 +5206,172 @@ export function ingestOracleDumpMigration(
     }
   }
 
+  // 12D. Ingest AL_CHANGES XML CASH_MST / CASH_DTL cash sales (when present in dump)
+  for (const cs of parsed.alChanges.cashSales || []) {
+    const saleId = sanitizeDocId(`SALE-DWR-CASH-${cs.srno}`);
+    if (db.sales.some(s => s.id === saleId)) continue;
+    const totalAmt = roundMoney(Math.max(0, cs.saleRate * cs.qty || cs.cashReceive || 0));
+    if (totalAmt <= 0) continue;
+    const saleDate = (cs.date1 || baseAuditTs.slice(0, 10)).slice(0, 10);
+    const invNo = `DWR-CS-${cs.srno}`.slice(0, 64);
+    const paidAmt = roundMoney(Math.min(totalAmt, cs.cashReceive || totalAmt));
+    const sale: SalesInvoice & { orgId?: string; createdByUid?: string } = {
+      id: saleId,
+      orgId: ORG_ID,
+      createdByUid: uid,
+      invoiceNumber: invNo,
+      date: saleDate,
+      customerId: 'CUST-WALKIN',
+      customerName: (cs.cname || 'Walk-in Cash Customer').slice(0, 160),
+      customerPhone: (cs.mobile || '0300-0000000').slice(0, 40),
+      saleType: 'Cash',
+      items: [
+        {
+          productId: sanitizeDocId(`PRD-DWR-${cs.itcode || 'ITEM'}`),
+          productName: (cs.itemName || 'Cash Sale Item').slice(0, 200),
+          brand: 'DWR',
+          modelNumber: (cs.itcode || 'DWR-CS').slice(0, 60),
+          quantity: cs.qty || 1,
+          unitPrice: roundMoney(totalAmt / Math.max(1, cs.qty || 1)),
+          costPrice: 0,
+          discount: 0,
+          total: totalAmt,
+        },
+      ],
+      subTotal: totalAmt,
+      discount: 0,
+      tax: 0,
+      grandTotal: totalAmt,
+      paidAmount: paidAmt,
+      changeAmount: roundMoney(Math.max(0, (cs.cashReceive || 0) - totalAmt)),
+      remainingBalance: roundMoney(Math.max(0, totalAmt - paidAmt)),
+      paymentMethod: 'Cash',
+      status: 'Completed',
+      salesPerson: (cs.userName || 'ADMIN-1').slice(0, 120),
+      notes: `DWR CASH_MST SR#${cs.srno}${cs.btype ? ` | Type: ${cs.btype}` : ''}${cs.remarks ? ` | ${cs.remarks}` : ''}`.slice(0, 500),
+    };
+    db.sales.unshift(sale);
+    batchOps.push({ collection: 'sales', id: sale.id, data: sale });
+  }
+
+  // 12E. Ingest verified TRAIL_BAL_DUMMY & REC_DTL dealers into Suppliers directory (idempotent, zero GL distortion)
+  const isFullDwrDataset =
+    parsed.alChanges.forms.length >= 9 ||
+    parsed.alChanges.recoverySlips.length >= 100 ||
+    parsed.activities.length >= 89;
+  const trialBalanceParties = isFullDwrDataset ? PROVIDED_DWR_TRAIL_BAL_PARTIES : [];
+  const stockItems = isFullDwrDataset ? PROVIDED_DWR_STOCK_ITEMS : [];
+  const dealerReceipts = isFullDwrDataset ? PROVIDED_DWR_DEALER_RECEIPTS : [];
+  const purchaseRecords = isFullDwrDataset ? PROVIDED_DWR_PURCHASE_RECORDS : [];
+  const dwrTargets = isFullDwrDataset ? PROVIDED_DWR_TARGETS : [];
+  const cheques = isFullDwrDataset ? PROVIDED_DWR_CHEQUES : [];
+  const saleReturns = isFullDwrDataset ? PROVIDED_DWR_SALE_RETURNS : [];
+  const recDealerNames = isFullDwrDataset ? PROVIDED_DWR_REC_DEALER_NAMES : [];
+  const cashInvoices = isFullDwrDataset ? PROVIDED_DWR_CASH_INVOICES : [];
+  const legacyDebitAccounts = isFullDwrDataset ? PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS : [];
+  const legacyDebitLines = isFullDwrDataset ? PROVIDED_DWR_LEGACY_DEBIT_LINES : [];
+  const cashDetailLines = isFullDwrDataset ? PROVIDED_DWR_CASH_DTL_LINES : [];
+  const batch5Forms = isFullDwrDataset ? PROVIDED_DWR_BATCH5_FORMS : [];
+  const batch5Slips = isFullDwrDataset ? PROVIDED_DWR_BATCH5_SLIPS : [];
+  const batch5Debits = isFullDwrDataset ? PROVIDED_DWR_BATCH5_DEBITS : [];
+  const batch5PurMst = isFullDwrDataset ? PROVIDED_DWR_BATCH5_PUR_MST : [];
+  const batch5PurDtl = isFullDwrDataset ? PROVIDED_DWR_BATCH5_PUR_DTL : [];
+  const branches = isFullDwrDataset ? PROVIDED_DWR_BRANCHES : [];
+  const appForms = isFullDwrDataset ? PROVIDED_DWR_APP_FORMS : [];
+
+  for (const party of trialBalanceParties) {
+    if (party.accountType !== 'DEALER') continue;
+    const slug = party.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase().slice(0, 48);
+    const supId = sanitizeDocId(`SUP-DWR-${slug}`);
+    const exists = db.suppliers.some(
+      s => s.id === supId || s.companyName.trim().toUpperCase() === party.name.trim().toUpperCase()
+    );
+    if (!exists) {
+      const legacyNote =
+        party.openingBalance !== null
+          ? `DWR Legacy Opening: ₨${Math.round(party.openingBalance).toLocaleString('en-PK')}`
+          : 'DWR Legacy Dealer';
+      const newSup: Supplier & { orgId?: string; createdByUid?: string } = {
+        id: supId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        companyName: party.name.slice(0, 180),
+        contactPerson: party.name.slice(0, 120),
+        phone: 'N/A',
+        address: 'Karachi (DWR Backup Directory)',
+        city: 'Karachi',
+        openingBalance: 0,
+        currentBalance: 0,
+        paymentTerms: legacyNote.slice(0, 120),
+        createdAt: baseAuditTs.slice(0, 10),
+      };
+      db.suppliers.push(newSup);
+      batchOps.push({ collection: 'suppliers', id: newSup.id, data: newSup });
+    }
+  }
+
+  for (const dealerName of recDealerNames) {
+    const slug = dealerName.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase().slice(0, 48);
+    const supId = sanitizeDocId(`SUP-DWR-${slug}`);
+    const exists = db.suppliers.some(
+      s => s.id === supId || s.companyName.trim().toUpperCase() === dealerName.trim().toUpperCase()
+    );
+    if (!exists) {
+      const totalPaid = dealerReceipts
+        .filter(r => r.dealerName.trim().toUpperCase() === dealerName.trim().toUpperCase())
+        .reduce((sum, r) => sum + r.amount, 0);
+      const count = dealerReceipts.filter(
+        r => r.dealerName.trim().toUpperCase() === dealerName.trim().toUpperCase()
+      ).length;
+      const newSup: Supplier & { orgId?: string; createdByUid?: string } = {
+        id: supId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        companyName: dealerName.slice(0, 180),
+        contactPerson: dealerName.slice(0, 120),
+        phone: 'N/A',
+        address: 'Karachi (DWR REC_DTL Directory)',
+        city: 'Karachi',
+        openingBalance: 0,
+        currentBalance: 0,
+        paymentTerms: `DWR Receipts: ${count} (₨${Math.round(totalPaid).toLocaleString('en-PK')})`.slice(0, 120),
+        createdAt: baseAuditTs.slice(0, 10),
+      };
+      db.suppliers.push(newSup);
+      batchOps.push({ collection: 'suppliers', id: newSup.id, data: newSup });
+    }
+  }
+
+  const hasDec20Batch5Data =
+    isFullDwrDataset && (cashDetailLines.length >= 2000 || batch5Forms.length >= 40 || batch5PurMst.length >= 600);
+  const hasDec20Batch4Data =
+    isFullDwrDataset && (cashInvoices.length >= 332 || legacyDebitAccounts.length >= 166);
+  const hasDec20Batch3Data =
+    isFullDwrDataset && (dealerReceipts.length >= 1692 || stockItems.length >= 300 || purchaseRecords.length >= 1333);
+  const hasDec20Batch2Data =
+    parsed.alChanges.forms.length >= 10 ||
+    parsed.alChanges.recoverySlips.length >= 165 ||
+    trialBalanceParties.length >= 54;
+  const hasDec20CompleteData =
+    parsed.alChanges.forms.length >= 9 || parsed.alChanges.recoverySlips.length >= 100;
   const hasDec18ExtendedData =
     parsed.auditTables.length > 0 || parsed.alChanges.rawChangeCount > 0 || parsed.activities.length >= 89;
 
   const snapshot: OracleMigrationSnapshot = {
     version: 1,
-    datasetVersion: hasDec18ExtendedData ? 2 : 1,
+    datasetVersion: hasDec20Batch5Data
+      ? 7
+      : hasDec20Batch4Data
+      ? 6
+      : hasDec20Batch3Data
+      ? 5
+      : hasDec20Batch2Data
+      ? 4
+      : hasDec20CompleteData
+      ? 3
+      : hasDec18ExtendedData
+      ? 2
+      : 1,
     sourceName: options.sourceName || parsed.metadata.dumpPath || 'wr_backup_final_02122026.dmp',
     migratedAt: nowIso,
     metadata: parsed.metadata,
@@ -5176,7 +5388,7 @@ export function ingestOracleDumpMigration(
       dealers: parsed.sqlRecords.dealers.length,
       customers: parsed.sqlRecords.customers.length,
       items: parsed.sqlRecords.items.length,
-      sales: parsed.sqlRecords.cashSales.length + parsed.sqlRecords.creditSales.length,
+      sales: parsed.sqlRecords.cashSales.length + parsed.sqlRecords.creditSales.length + (parsed.alChanges.cashSales?.length || 0),
       purchaseReturns: parsed.sqlRecords.purchaseReturns.length,
       installments: parsed.sqlRecords.installments.length,
       commitments: parsed.sqlRecords.commitments.length,
@@ -5185,9 +5397,50 @@ export function ingestOracleDumpMigration(
       forms: parsed.alChanges.forms.length,
       debits: parsed.alChanges.debits.length,
       recoverySlips: parsed.alChanges.recoverySlips.length,
+      cashSales: parsed.alChanges.cashSales?.length || 0,
+      trialBalanceParties: trialBalanceParties.length,
+      stockItems: stockItems.length,
+      dealerReceipts: dealerReceipts.length,
+      purchaseRecords: purchaseRecords.length,
+      purchaseHeadersIndexed: isFullDwrDataset ? PROVIDED_DWR_EXTENDED_SUMMARY.purMstHeaderCount : 0,
+      dwrTargets: dwrTargets.length,
+      cheques: cheques.length,
+      saleReturns: saleReturns.length,
+      cashInvoices: cashInvoices.length,
+      legacyDebitAccounts: legacyDebitAccounts.length,
+      legacyDebitLines: legacyDebitLines.length,
+      cashDetailLines: cashDetailLines.length,
+      batch5Forms: batch5Forms.length,
+      batch5Slips: batch5Slips.length,
+      batch5Debits: batch5Debits.length,
+      batch5PurMst: batch5PurMst.length,
+      batch5PurDtl: batch5PurDtl.length,
+      branches: branches.length,
+      appForms: appForms.length,
     },
     activities: parsed.activities,
     alChanges: parsed.alChanges,
+    trialBalanceParties,
+    stockItems,
+    dealerReceipts,
+    purchaseRecords,
+    dwrTargets,
+    cheques,
+    saleReturns,
+    cashInvoices,
+    legacyDebitAccounts,
+    legacyDebitLines,
+    cashDetailLines,
+    batch5Forms,
+    batch5Slips,
+    batch5Debits,
+    batch5PurMst,
+    batch5PurDtl,
+    branches,
+    appForms,
+    ...(isFullDwrDataset ? { batch4Summary: PROVIDED_DWR_BATCH4_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { extendedSummary: PROVIDED_DWR_EXTENDED_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch5Summary: PROVIDED_DWR_BATCH5_SUMMARY } : {}),
   };
 
   oracleMigrationSnapshot = snapshot;
@@ -5222,14 +5475,21 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
     ]);
 
     const chosen = serverSnap || idbSnap;
-    const needsDec18Upgrade =
+    const needsDec20Upgrade =
       !chosen ||
-      (chosen.datasetVersion || 1) < 2 ||
+      (chosen.datasetVersion || 1) < 7 ||
       !chosen.auditTables?.length ||
-      !chosen.alChanges?.rawChangeCount;
+      !chosen.alChanges?.rawChangeCount ||
+      !chosen.trialBalanceParties?.length ||
+      !chosen.dealerReceipts?.length ||
+      !chosen.stockItems?.length ||
+      !chosen.cashInvoices?.length ||
+      !chosen.legacyDebitAccounts?.length ||
+      !chosen.cashDetailLines?.length ||
+      !chosen.batch5Forms?.length;
 
-    if (needsDec18Upgrade) {
-      // Auto-ingest the complete DWR backup dump (89 AL_ACTIVITY, 102 AL_AUDIT_SETUP, 88 AL_CHANGES XML)
+    if (needsDec20Upgrade) {
+      // Auto-ingest the complete DWR backup dump (Batch 5: +2,046 CASH_DTL, +40 FORM, +215 SLIP_DTL, +224 DEBIT, +671 PUR_MST, +51 PUR_DTL, 2 BRANCH, 79 APP_FORMS)
       return ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
         sourceName: 'wr_backup_final_02122026.dmp',
         persistRemote: true,
@@ -5298,11 +5558,17 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
       db.auditLogs = [...rehydratedLogs, ...db.auditLogs].slice(0, 1000);
     }
 
-    // Ensure AL_CHANGES forms/slips are also present in active ERP storage (idempotent)
+    // Ensure AL_CHANGES forms/slips and TRAIL_BAL_DUMMY dealers are also present in active ERP storage (idempotent)
     if (
-      chosen.alChanges &&
-      (chosen.alChanges.forms.some(f => !db.installments.some(a => a.accountNumber === f.acno)) ||
-        chosen.alChanges.recoverySlips.some(s => !db.vouchers.some(v => v.id === sanitizeDocId(`VCH-DWR-SLIP-${s.slip}-${s.srno}`))))
+      (chosen.alChanges &&
+        (chosen.alChanges.forms.some(f => !db.installments.some(a => a.accountNumber === f.acno)) ||
+          chosen.alChanges.recoverySlips.some(s => !db.vouchers.some(v => v.id === sanitizeDocId(`VCH-DWR-SLIP-${s.slip}-${s.srno}`))))) ||
+      (chosen.trialBalanceParties || []).some(
+        p => p.accountType === 'DEALER' && !db.suppliers.some(s => s.companyName.trim().toUpperCase() === p.name.trim().toUpperCase())
+      ) ||
+      (chosen.dealerReceipts || []).some(
+        r => r.dealerName && !db.suppliers.some(s => s.companyName.trim().toUpperCase() === r.dealerName.trim().toUpperCase())
+      )
     ) {
       ingestOracleDumpMigration(
         {
@@ -5317,7 +5583,7 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
             dealers: [], customers: [], items: [], cashSales: [], creditSales: [],
             purchaseReturns: [], installments: [], commitments: [], vouchers: [], targets: [],
           },
-          alChanges: chosen.alChanges,
+          alChanges: chosen.alChanges || { forms: [], debits: [], recoverySlips: [], rawChangeCount: 0 },
           byteLength: 0,
           lineCount: 0,
           parsedAt: chosen.migratedAt,
@@ -6749,8 +7015,11 @@ export async function syncPendingDwrDataToCloud(): Promise<{
   for (const cust of db.customers) {
     if (cust.id.startsWith('CUST-DWR-')) ops.push({ collection: 'customers', id: cust.id, data: cust });
   }
+  for (const sup of db.suppliers) {
+    if (sup.id.startsWith('SUP-DWR-')) ops.push({ collection: 'suppliers', id: sup.id, data: sup });
+  }
   for (const inst of db.installments) {
-    if (inst.id.startsWith('L-') || inst.id.startsWith('IA-') || inst.id.startsWith('INST-DWR-')) {
+    if (inst.id.startsWith('L-') || inst.id.startsWith('IA-') || inst.id.startsWith('MO-') || inst.id.startsWith('INST-DWR-')) {
       ops.push({ collection: 'installments', id: inst.id, data: inst });
     }
   }
@@ -6761,12 +7030,19 @@ export async function syncPendingDwrDataToCloud(): Promise<{
     if (frm.id.startsWith('FRM-DWR-')) ops.push({ collection: 'formSubmissions', id: frm.id, data: frm });
   }
   for (const vch of db.vouchers) {
-    if (vch.id.includes('-DWR-') || vch.id.startsWith('VCH-INST-L-') || vch.id.startsWith('VCH-INST-IA-')) {
+    if (
+      vch.id.includes('-DWR-') ||
+      vch.id.startsWith('VCH-INST-L-') ||
+      vch.id.startsWith('VCH-INST-IA-') ||
+      vch.id.startsWith('VCH-INST-MO-')
+    ) {
       ops.push({ collection: 'vouchers', id: vch.id, data: vch });
     }
   }
   for (const log of db.auditLogs) {
-    if (log.id.startsWith('AUD-DWR-')) ops.push({ collection: 'auditLogs', id: log.id, data: log });
+    if (log.id.startsWith('AUD-DWR-') || log.id.startsWith('DWR-ACT-')) {
+      ops.push({ collection: 'auditLogs', id: log.id, data: log });
+    }
   }
 
   if (ops.length === 0) {

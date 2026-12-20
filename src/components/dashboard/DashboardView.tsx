@@ -30,6 +30,7 @@ import {
 } from '../../services/excelService';
 import { ACCOUNT_IDS } from '../../services/accounting';
 import type { DashboardActivityCategory, FormSubmissionRecord, FormSubmissionType } from '../../types/erp';
+import { ClientInquiryFinder } from './ClientInquiryFinder';
 
 interface DashboardViewProps {
   onNavigate: (module: string) => void;
@@ -1127,7 +1128,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </h3>
             <p className="text-slate-600 mt-0.5 tabular-nums">
               {oracleMigration
-                ? `DWR Vault Active: ${oracleMigration.counts.activities} AL_ACTIVITY · ${oracleMigration.counts.forms || 0} FORM A/Cs · ${oracleMigration.counts.recoverySlips || 0} SLIP_DTL · ${oracleMigration.counts.debits || 0} DEBIT · ${oracleMigration.counts.auditTables || 0} Tables`
+                ? `DWR Vault Active: ${oracleMigration.counts.activities} AL_ACTIVITY · ${oracleMigration.counts.forms || 0} FORM A/Cs · ${oracleMigration.counts.recoverySlips || 0} SLIP_DTL · ${oracleMigration.counts.debits || 0} DEBIT · ${oracleMigration.counts.cashInvoices || 0} Cash Bills · ${oracleMigration.counts.cashDetailLines || 0} Cash Items · ${oracleMigration.counts.batch5Forms || 0} B5 A/Cs · ${oracleMigration.counts.batch5Slips || 0} B5 Slips · ${oracleMigration.counts.batch5PurMst || 0} PUR Hdrs · ${oracleMigration.counts.legacyDebitAccounts || 0} Legacy A/Cs · ${oracleMigration.counts.trialBalanceParties || 0} Parties · ${oracleMigration.counts.dealerReceipts || 0} Receipts · ${oracleMigration.counts.stockItems || 0} Stock · ${oracleMigration.counts.purchaseRecords || 0} Purchases · ${oracleMigration.counts.auditTables || 0} Tables`
                 : 'IndexedDB + Local Server + Cloud Firestore ERP storage active'}
             </p>
           </div>
@@ -1167,6 +1168,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Instant Client Inquiry & DWR Record Finder */}
+      <ClientInquiryFinder migration={oracleMigration} currencySymbol="₨" />
 
       {/* All Software Operations This Month (8-Module Live Breakdown) */}
       <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs p-5 space-y-3">

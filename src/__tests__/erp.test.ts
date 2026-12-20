@@ -142,6 +142,7 @@ import {
   PROVIDED_DWR_BACKUP_DUMP,
   PROVIDED_DWR_COMPLETE_DUMP,
   parseOracleDumpContent,
+  searchDwrClientRecords,
 } from '../services/oracleDumpMigration';
 import { buildInstallmentSchedule } from '../components/installments/InstallmentPlanBuilder';
 import { existsSync, readFileSync } from 'node:fs';
@@ -4021,53 +4022,110 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(memoryStorage.size).toBe(0);
   });
 
-  it('43. Parses all 89 AL_ACTIVITY, 102 AL_AUDIT_SETUP & 88 AL_CHANGES XML rows from Dec 18 DWR parts with 100% ERP ledger parity', () => {
+  it('43. Parses all 89 AL_ACTIVITY, 102 AL_AUDIT_SETUP, 342 AL_CHANGES XML rows & 54 TRAIL_BAL_DUMMY parties with 100% ERP ledger parity', () => {
     clearToProductionEmpty();
     memoryStorage.clear();
 
-    // 1. Parse raw binary concatenated Dec 18 Paste files when present locally (git-ignored in CI),
-    //    or fall back to the bundled PROVIDED_DWR_COMPLETE_DUMP binary payload in GitHub Actions CI.
-    const dec18PastePaths = [
-      resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_17PM_7c0c3b83'),
-      resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_18PM_d2c0edc4'),
-      resolve(process.cwd(), 'public/assets/aistudio/Paste_December_18__2026_-_3_19PM_d4825e7c'),
-    ];
-    const rawPasteBuf = dec18PastePaths.every(p => existsSync(p))
-      ? Buffer.concat(dec18PastePaths.map(p => readFileSync(p)))
-      : Buffer.from(PROVIDED_DWR_COMPLETE_DUMP, 'utf8');
-    const parsedRaw = parseOracleDumpContent(rawPasteBuf);
+    // Parse bundled PROVIDED_DWR_COMPLETE_DUMP directly (CI/GitHub-safe, no dependency on git-ignored public/assets/aistudio/)
+    const parsedRaw = parseOracleDumpContent(PROVIDED_DWR_COMPLETE_DUMP);
     expect(parsedRaw.activities).toHaveLength(89);
     expect(parsedRaw.auditTables).toHaveLength(102);
     expect(parsedRaw.auditTables.filter(t => t.status === 'UNSUPPORTED').map(t => t.tableName)).toEqual(['VRF']);
-    expect(parsedRaw.alChanges.forms).toHaveLength(4);
-    expect(parsedRaw.alChanges.recoverySlips).toHaveLength(44);
-    expect(parsedRaw.alChanges.debits).toHaveLength(40);
-    expect(parsedRaw.alChanges.debits.filter(d => d.netActive)).toHaveLength(20);
-    expect(parsedRaw.alChanges.rawChangeCount).toBe(88);
+    expect(parsedRaw.alChanges.forms).toHaveLength(10);
+    expect(parsedRaw.alChanges.recoverySlips).toHaveLength(165);
+    expect(parsedRaw.alChanges.recoverySlips.reduce((s, r) => s + r.amount, 0)).toBe(864500);
+    expect(parsedRaw.alChanges.debits).toHaveLength(167);
+    expect(parsedRaw.alChanges.debits.filter(d => d.netActive)).toHaveLength(101);
+    expect(parsedRaw.alChanges.debits.filter(d => d.acno === 'IA-675' && d.netActive)).toHaveLength(22);
+    expect(parsedRaw.alChanges.rawChangeCount).toBe(342);
     expect(parsedRaw.alChanges.recoverySlips.some(s => s.remarks === 'LED"32" SMART GOLD')).toBe(true);
 
-    // 2. Parse & ingest bundled PROVIDED_DWR_COMPLETE_DUMP into active ERP storage
+    // Verify typo year sanitization on MO-1707 (2645-11-09 -> 2026-11-11 with originalDate preserved)
+    const jhanZaib = parsedRaw.alChanges.recoverySlips.find(s => s.acno === 'MO-1707' && s.srno === '170733');
+    expect(jhanZaib?.date1).toBe('2026-11-11');
+    expect(jhanZaib?.originalDate).toBe('2645-11-09');
+    expect(jhanZaib?.remarks).toContain('2645-11-09');
+
+    // Verify collector normalization OUTEROUTER -> OUTER
+    expect(parsedRaw.alChanges.recoverySlips.some(s => s.refRcv === 'OUTEROUTER')).toBe(false);
+
+    // Ingest into active ERP storage
     const snapshot = ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
       sourceName: 'wr_backup_final_02122026.dmp',
       persistRemote: false,
     });
-    expect(snapshot.datasetVersion).toBe(2);
+    expect(snapshot.datasetVersion).toBe(7);
     expect(snapshot.counts.activities).toBe(89);
     expect(snapshot.counts.auditTables).toBe(102);
-    expect(snapshot.counts.forms).toBe(4);
-    expect(snapshot.counts.recoverySlips).toBe(44);
-    expect(snapshot.counts.debits).toBe(40);
+    expect(snapshot.counts.forms).toBe(10);
+    expect(snapshot.counts.recoverySlips).toBe(165);
+    expect(snapshot.counts.debits).toBe(167);
+    expect(snapshot.counts.trialBalanceParties).toBe(54);
+    expect(snapshot.trialBalanceParties).toHaveLength(54);
+    expect(snapshot.counts.dealerReceipts).toBe(1692);
+    expect(snapshot.dealerReceipts).toHaveLength(1692);
+    expect(snapshot.counts.stockItems).toBe(301);
+    expect(snapshot.stockItems).toHaveLength(301);
+    expect(snapshot.counts.purchaseRecords).toBe(1367);
+    expect(snapshot.counts.purchaseHeadersIndexed).toBe(4360);
+    expect(snapshot.counts.dwrTargets).toBe(16);
+    expect(snapshot.counts.cheques).toBe(10);
+    expect(snapshot.counts.saleReturns).toBe(1);
+    expect(snapshot.counts.cashInvoices).toBe(332);
+    expect(snapshot.cashInvoices).toHaveLength(332);
+    expect(snapshot.counts.legacyDebitAccounts).toBe(166);
+    expect(snapshot.legacyDebitAccounts).toHaveLength(166);
+    expect(snapshot.counts.legacyDebitLines).toBe(1707);
+    expect(snapshot.legacyDebitLines).toHaveLength(1707);
+    expect(snapshot.batch4Summary?.cashTotalAmount).toBe(7080750);
+    expect(snapshot.batch4Summary?.anomalousLoops[0]?.acno).toBe('G-269');
+    expect(snapshot.batch4Summary?.anomalousLoops[0]?.rowCount).toBe(4318);
+    expect(snapshot.counts.cashDetailLines).toBe(2046);
+    expect(snapshot.cashDetailLines).toHaveLength(2046);
+    expect(snapshot.counts.batch5Forms).toBe(40);
+    expect(snapshot.batch5Forms).toHaveLength(40);
+    expect(snapshot.counts.batch5Slips).toBe(215);
+    expect(snapshot.batch5Slips).toHaveLength(215);
+    expect(snapshot.counts.batch5Debits).toBe(224);
+    expect(snapshot.counts.batch5PurMst).toBe(671);
+    expect(snapshot.counts.batch5PurDtl).toBe(51);
+    expect(snapshot.counts.branches).toBe(2);
+    expect(snapshot.counts.appForms).toBe(79);
+    expect(snapshot.batch5Summary?.duplicateFilesSkipped).toBe(2);
+    expect(snapshot.batch5Summary?.redactedSecurityRecords.muserRowsSkipped).toBe(18);
+    const b5Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch5Dataset.ts'), 'utf8');
+    expect(b5Src).not.toContain('<PSD>');
+    expect(b5Src).not.toContain('ACCT/ORACLE1@XE');
+    expect(b5Src).not.toContain('158.220.84.99');
+    // 53 TRAIL_BAL_DUMMY dealers + 7 brand-new REC_DTL dealers (28 already existed) = 60 unique SUP-DWR-* suppliers
+    expect(getSuppliers().filter(s => s.id.startsWith('SUP-DWR-'))).toHaveLength(60);
+    // Verify SRNO 1468 boundary splice & no itcode 538/938 collision
+    const rec1468 = snapshot.dealerReceipts?.find(r => r.srno === 1468);
+    expect(rec1468?.dealerName).toBe('DANISH JUPITER');
+    expect(rec1468?.amount).toBe(75000);
+    expect(snapshot.stockItems?.find(i => i.itcode === 538)?.name).toBe('WASHING MASHEEN PAK ROYAL 777');
+    expect(snapshot.stockItems?.find(i => i.itcode === 938)?.name).toBe('SOUND SYSTEM XTREME TOUR 200');
 
-    // 3. Verify all 4 FORM installment accounts & commitments + 44 recovery slip customers/vouchers
+    // Verify all 10 FORM installment accounts, ENG/CH numbers, OLD_ACC merges & commitments
     const installments = getInstallmentAccounts();
     expect(installments.map(a => a.accountNumber)).toEqual(
-      expect.arrayContaining(['IA-676', 'L-147', 'L-148', 'L-149'])
+      expect.arrayContaining(['IA-674', 'IA-675', 'IA-676', 'L-140', 'L-147', 'L-148', 'L-149', 'L-152', 'MO-1761', 'MO-1762'])
     );
+    const hassnain = installments.find(a => a.accountNumber === 'L-140');
+    expect(hassnain?.customerName).toBe('M. HASSNAIN');
+    expect(hassnain?.guarantor1Name).toBe('SHUJAAT');
+
     const noman = installments.find(a => a.accountNumber === 'IA-676');
     expect(noman?.customerName).toBe('NOMAN');
     expect(Number.isInteger(noman?.durationMonths)).toBe(true);
     expect(noman?.guarantor1Name).toBe('FIZAN AHMED');
     expect(noman?.guarantor2Name).toBe('MHABOB ARRHMAN');
+
+    const amir = installments.find(a => a.accountNumber === 'IA-675');
+    expect(amir?.notes).toContain('AK-222-AH-448');
+    expect(amir?.notes).toContain('2650924');
+    expect(amir?.notes).toContain('3651148');
+    expect(amir?.schedule).toHaveLength(22);
 
     const shakeel = installments.find(a => a.accountNumber === 'L-148');
     expect(shakeel?.schedule).toHaveLength(9);
@@ -4075,21 +4133,24 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     const commitments = getInstallmentCommitments();
     expect(commitments.some(c => c.accountNumber === 'L-147')).toBe(true);
     expect(commitments.some(c => c.accountNumber === 'L-149')).toBe(true);
+    expect(commitments.some(c => c.accountNumber === 'IA-674')).toBe(true);
+    expect(commitments.some(c => c.accountNumber === 'L-152')).toBe(true);
 
-    expect(getCustomers()).toHaveLength(48); // 4 FORM + 44 SLIP_DTL
-    expect(getVouchers().filter(v => v.id.startsWith('VCH-DWR-SLIP-'))).toHaveLength(44);
+    // 165 recovery slip vouchers posted + unique customer accounts created
+    expect(getVouchers().filter(v => v.id.startsWith('VCH-DWR-SLIP-'))).toHaveLength(165);
+    expect(getCustomers().filter(c => c.id.startsWith('CUST-DWR-FORM-'))).toHaveLength(10);
     expect(getAuditLogs().length).toBeGreaterThanOrEqual(89);
 
-    // 4. Verify 100% Audit Check PASS & zero discrepancies
+    // Verify 100% Audit Check PASS & zero discrepancies
     const audit = runComprehensiveErpAuditCheck();
     expect(audit.overallStatus).toBe('PASS');
     expect(audit.scorePercent).toBe(100);
     expect(audit.discrepancies).toEqual([]);
     expect(audit.oracleMigration.activitiesInAuditLog).toBe(89);
     expect(audit.oracleMigration.auditTablesVerified).toBe(102);
-    expect(audit.oracleMigration.formsIngested).toBe(4);
-    expect(audit.oracleMigration.recoverySlipsIngested).toBe(44);
-    expect(audit.oracleMigration.debitsTracked).toBe(40);
+    expect(audit.oracleMigration.formsIngested).toBe(10);
+    expect(audit.oracleMigration.recoverySlipsIngested).toBe(165);
+    expect(audit.oracleMigration.debitsTracked).toBe(167);
     expect(memoryStorage.size).toBe(0);
   });
 
@@ -4249,12 +4310,44 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
       'DWR_FORM_Accounts',
       'DWR_SLIP_DTL_Recoveries',
       'DWR_DEBIT_Schedules',
+      'DWR_TRAIL_BAL_Dealers',
+      'DWR_STOCK_Items',
+      'DWR_REC_DealerReceipts',
+      'DWR_PUR_Vehicles',
+      'DWR_TARGETS',
+      'DWR_SCH_Cheques',
+      'DWR_CASH_MST_Invoices',
+      'DWR_DEBIT_Accounts',
+      'DWR_CASH_DTL_Items',
+      'DWR_FORM_Batch5',
+      'DWR_SLIP_DTL_Batch5',
+      'DWR_PUR_MST_Headers',
+      'DWR_BRANCHES',
       'DWR_AL_ACTIVITY',
       'DWR_AL_AUDIT_SETUP',
     ]);
     const formRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_FORM_Accounts']) as Array<Record<string, any>>;
-    expect(formRows).toHaveLength(4);
+    expect(formRows).toHaveLength(10);
     expect(formRows.some(r => r['A/C #'] === 'IA-676')).toBe(true);
+    expect(formRows.some(r => r['A/C #'] === 'L-140')).toBe(true);
+    expect(formRows.some(r => r['A/C #'] === 'IA-675' && r['Engine #'] === '2650924')).toBe(true);
+    const dealerRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_TRAIL_BAL_Dealers']) as Array<Record<string, any>>;
+    expect(dealerRows).toHaveLength(54);
+    const stockRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_STOCK_Items']) as Array<Record<string, any>>;
+    expect(stockRows).toHaveLength(301);
+    const recRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_REC_DealerReceipts']) as Array<Record<string, any>>;
+    expect(recRows).toHaveLength(1692);
+    const purRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_PUR_Vehicles']) as Array<Record<string, any>>;
+    expect(purRows).toHaveLength(1367);
+    const cashInvRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_CASH_MST_Invoices']) as Array<Record<string, any>>;
+    expect(cashInvRows).toHaveLength(332);
+    const legacyDebitRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_DEBIT_Accounts']) as Array<Record<string, any>>;
+    expect(legacyDebitRows).toHaveLength(167); // 166 accounts + 1 G-269 loop summary
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_CASH_DTL_Items'])).toHaveLength(2046);
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_FORM_Batch5'])).toHaveLength(40);
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_SLIP_DTL_Batch5'])).toHaveLength(215);
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_PUR_MST_Headers'])).toHaveLength(671);
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_BRANCHES'])).toHaveLength(2);
 
     // Verify DashboardView & AuditBackupView controls + absence of forbidden window.open/alert
     const dashSrc = readFileSync(resolve(process.cwd(), 'src/components/dashboard/DashboardView.tsx'), 'utf8');
@@ -4262,12 +4355,111 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(dashSrc).toContain('Monthly Summary Report');
     expect(dashSrc).toContain('monthly-summary-print-sheet');
     expect(dashSrc).toContain('Export All DWR (.xlsx)');
+    expect(dashSrc).toContain('ClientInquiryFinder');
     expect(dashSrc).not.toContain('window.open(');
     expect(dashSrc).not.toContain('window.alert(');
 
     const auditSrc = readFileSync(resolve(process.cwd(), 'src/components/audit/AuditBackupView.tsx'), 'utf8');
     expect(auditSrc).toContain('Export DWR (.xlsx)');
     expect(memoryStorage.size).toBe(0);
+  });
+
+  it('45. Supports instant Client Inquiry search, SLIP_DTL UPDATE/DELETE reconciliation, and additive CASH_MST/CASH_DTL future dumps', () => {
+    clearToProductionEmpty();
+    memoryStorage.clear();
+
+    const baseSnap = ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
+      sourceName: 'wr_backup_final_02122026.dmp',
+      persistRemote: false,
+    });
+
+    // Search by engine number, old A/C, and customer name
+    const byEng = searchDwrClientRecords(baseSnap, '769851');
+    expect(byEng.forms.map(f => f.acno)).toEqual(['IA-674']);
+
+    const byOldAcc = searchDwrClientRecords(baseSnap, 'AK-222-AH-448');
+    expect(byOldAcc.forms.map(f => f.acno)).toEqual(['IA-675']);
+
+    const byName = searchDwrClientRecords(baseSnap, 'AJAB GUL');
+    expect(byName.forms.some(f => f.acno === 'L-147')).toBe(true);
+
+    const byL140 = searchDwrClientRecords(baseSnap, 'L-140');
+    expect(byL140.forms.map(f => f.cname)).toEqual(['M. HASSNAIN']);
+
+    const byBurhan = searchDwrClientRecords(baseSnap, 'BURHAN ABAAS');
+    expect(byBurhan.slips.some(s => s.srno === '170697' && s.amount === 1500)).toBe(true);
+
+    const byAudionic = searchDwrClientRecords(baseSnap, 'AUDIONIC');
+    expect(byAudionic.trialBalanceParties.map(p => p.name)).toEqual(
+      expect.arrayContaining(['AUDIONIC', 'DISTRIBUTER AUDIONIC'])
+    );
+
+    const byPel = searchDwrClientRecords(baseSnap, 'PEL COMPONY');
+    expect(byPel.trialBalanceParties[0]?.openingBalance).toBe(-451034548);
+
+    // Search Batch 3 tables: stock items, dealer receipts, and purchase engine/chassis/contact
+    const byHaierWm = searchDwrClientRecords(baseSnap, 'HAIER 80-1217');
+    expect(byHaierWm.stockItems.some(i => i.itcode === 1219)).toBe(true);
+
+    const byDanish = searchDwrClientRecords(baseSnap, 'DANISH JUPITER', 2000);
+    expect(byDanish.dealerReceipts.length).toBeGreaterThanOrEqual(797);
+
+    const byPurEng = searchDwrClientRecords(baseSnap, '732796');
+    expect(byPurEng.purchaseRecords.some(p => p.srno === 4075 && p.chNo === '739080')).toBe(true);
+
+    const byShoaib = searchDwrClientRecords(baseSnap, '0311 4602710');
+    expect(byShoaib.purchaseRecords.some(p => p.remarks === 'SHOAIB HASSAN' && p.commitment === 'KTL-8398')).toBe(true);
+
+    // Search Batch 4 tables: CASH_MST invoices, legacy DEBIT accounts, and G-269 loop summary
+    const byTanweer = searchDwrClientRecords(baseSnap, 'TANWEER ALAM');
+    expect(byTanweer.cashInvoices.some(c => c.srno === 8889 && c.cnicOrAlt === '36302-8683397-1')).toBe(true);
+    const byCnic = searchDwrClientRecords(baseSnap, '36302-8683397-1');
+    expect(byCnic.cashInvoices.some(c => c.phone === '0318 2484620')).toBe(true);
+    const byLegacyAc = searchDwrClientRecords(baseSnap, 'MM-894');
+    expect(byLegacyAc.legacyDebitAccounts.some(a => a.acno === 'MM-894' && a.paidCount === 2)).toBe(true);
+    const byI622 = searchDwrClientRecords(baseSnap, 'I-622');
+    expect(byI622.legacyDebitAccounts.some(a => a.acno === 'I-622' && a.totalMonths === 19)).toBe(true);
+    const byAg25 = searchDwrClientRecords(baseSnap, 'AG-25');
+    expect(byAg25.legacyDebitAccounts.some(a => a.acno === 'AG-25' && a.paidCount === 8)).toBe(true);
+    const byG269 = searchDwrClientRecords(baseSnap, 'G-269');
+    expect(byG269.anomalousLoops.some(l => l.acno === 'G-269' && l.rowCount === 4318)).toBe(true);
+
+    // Search Batch 5 tables: CASH_DTL items, Batch 5 FORM, Batch 5 SLIP_DTL, and PUR_MST headers
+    const byKgw = searchDwrClientRecords(baseSnap, 'KGW-0977');
+    expect(byKgw.cashDetailLines.some(c => c.srno === '4681' && c.engNo === '131246443')).toBe(true);
+    const byAqeel = searchDwrClientRecords(baseSnap, 'AQEEL AHMED');
+    expect(byAqeel.batch5Forms.some(f => f.acno === 'AK-431' && f.total === 70000)).toBe(true);
+    const byZiman = searchDwrClientRecords(baseSnap, 'ZIMAN SIDIQUI');
+    expect(byZiman.batch5Slips.some(s => s.srno === '171761' && s.amount === 8000)).toBe(true);
+    const byPur1011 = searchDwrClientRecords(baseSnap, '1011');
+    expect(byPur1011.batch5PurMst.some(p => p.srno === '858' && p.coRef === '1011')).toBe(true);
+
+    // Re-ingesting a future additive dump with SLIP_DTL UPDATE/DELETE + CASH_MST/CASH_DTL
+    const futureBatch = `
+SLIP_DTL INSERT <ROW><ACNO>M</ACNO><CNAME>DRAFT</CNAME><DATE1>2026-11-15 00:00:00</DATE1><SLIP>199999</SLIP><AMOUNT>1000</AMOUNT><SRNO>171005</SRNO><BR_CODE>1</BR_CODE></ROW>
+SLIP_DTL DELETE <ROW><ACNO>M</ACNO><CNAME>DRAFT</CNAME><DATE1>2026-11-15 00:00:00</DATE1><SLIP>199999</SLIP><AMOUNT>1000</AMOUNT><SRNO>171005</SRNO><BR_CODE>1</BR_CODE></ROW>
+SLIP_DTL INSERT <ROW><ACNO>AI-1444</ACNO><CNAME>ALEEM U DIN</CNAME><DATE1>2026-11-16 00:00:00</DATE1><SLIP>199500</SLIP><AMOUNT>2500</AMOUNT><SRNO>171006</SRNO><BR_CODE>1</BR_CODE><REF_RCV>PENDING</REF_RCV></ROW>
+SLIP_DTL UPDATE <ROW><ACNO>AI-1444</ACNO><CNAME>ALEEM U DIN</CNAME><DATE1>2026-11-16 00:00:00</DATE1><SLIP>199500</SLIP><AMOUNT>2500</AMOUNT><SRNO>171006</SRNO><BR_CODE>1</BR_CODE><REF_RCV>OUTER</REF_RCV></ROW>
+CASH_MST INSERT <ROW><SRNO>9509</SRNO><DATE1>2026-11-16 00:00:00</DATE1><CNAME>CASH BUYER</CNAME><CMOBILE>03001234567</CMOBILE><CASH_RECEIVE>45000</CASH_RECEIVE><BTYPE>CASH</BTYPE><BR_CODE>1</BR_CODE></ROW>
+CASH_DTL INSERT <ROW><SRNO>9509</SRNO><ITCODE>FAN-101</ITCODE><ITEM_NAME>Khurshid Fan AC/DC</ITEM_NAME><CR_QTY>3</CR_QTY><SALE_RATE>15000</SALE_RATE><BR_CODE>1</BR_CODE></ROW>
+`;
+    const futureParsed = parseOracleDumpContent(futureBatch);
+    expect(futureParsed.alChanges.recoverySlips).toHaveLength(1);
+    expect(futureParsed.alChanges.recoverySlips[0].srno).toBe('171006');
+    expect(futureParsed.alChanges.recoverySlips[0].refRcv).toBe('OUTER');
+    expect(futureParsed.alChanges.cashSales).toHaveLength(1);
+    expect(futureParsed.alChanges.cashSales?.[0].itemName).toBe('Khurshid Fan AC/DC');
+
+    ingestOracleDumpMigration(futureParsed, {
+      sourceName: 'future_batch.dmp',
+      persistRemote: false,
+    });
+
+    // Additive slip should keep ERP ledger balanced (166 total recovery slips)
+    expect(getVouchers().filter(v => v.id.startsWith('VCH-DWR-SLIP-'))).toHaveLength(166);
+    const audit = runComprehensiveErpAuditCheck();
+    expect(audit.overallStatus).toBe('PASS');
+    expect(audit.discrepancies).toEqual([]);
   });
 });
 

@@ -721,6 +721,8 @@ export function buildDwrMigrationWorkbook(migration: OracleMigrationSnapshot): X
     'NIC': f.cnewnic,
     'Address': f.cresadd,
     'Item': f.mixItem,
+    'Engine #': f.engNo || '',
+    'Chassis #': f.chNo || '',
     'Total (PKR)': f.total,
     'Advance (PKR)': f.advance,
     'Monthly (PKR)': f.noOfMonth > 0 ? Math.round((f.total - f.advance) / f.noOfMonth) : 0,
@@ -744,6 +746,7 @@ export function buildDwrMigrationWorkbook(migration: OracleMigrationSnapshot): X
     'SR #': s.srno,
     'A/C #': s.acno,
     'Date': s.date1,
+    'Orig Date': s.originalDate || '',
     'Customer': s.cname,
     'Address': s.address,
     'Amount (PKR)': s.amount,
@@ -769,6 +772,262 @@ export function buildDwrMigrationWorkbook(migration: OracleMigrationSnapshot): X
     XLSX.utils.json_to_sheet(debitRows.length > 0 ? debitRows : [{ _empty: true }]),
     'DWR_DEBIT_Schedules'
   );
+
+  const cashRows = (migration.alChanges?.cashSales || []).map(c => ({
+    'SR #': c.srno,
+    'Date': c.date1,
+    'Customer': c.cname,
+    'Mobile': c.mobile,
+    'Item Code': c.itcode,
+    'Item': c.itemName,
+    'Qty': c.qty,
+    'Rate (PKR)': c.saleRate,
+    'Received (PKR)': c.cashReceive,
+    'Type': c.btype,
+    'Remarks': c.remarks,
+  }));
+  if (cashRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cashRows), 'DWR_CASH_Sales');
+  }
+
+  const partyRows = (migration.trialBalanceParties || []).map(p => ({
+    'Party / Dealer Name': p.name,
+    'Type': p.accountType,
+    'Legacy Opening (PKR)': p.openingBalance ?? '',
+    'Legacy Debit (PKR)': p.debit,
+    'Legacy Credit (PKR)': p.credit,
+    'Running Balance (PKR)': p.runningBalance,
+  }));
+  if (partyRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(partyRows), 'DWR_TRAIL_BAL_Dealers');
+  }
+
+  const stockRows = (migration.stockItems || []).map(item => ({
+    'Item Code': item.itcode,
+    'Item Description': item.name,
+    'Sale Rate (PKR)': item.saleRate ?? '',
+    'Legacy Balance': item.bal ?? '',
+    'Stock Value (PKR)': item.stockValue ?? '',
+  }));
+  if (stockRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(stockRows), 'DWR_STOCK_Items');
+  }
+
+  const receiptRows = (migration.dealerReceipts || []).map(r => ({
+    'SR #': r.srno,
+    'Date': r.date,
+    'Ref Inv': r.refInv,
+    'Dealer ID': r.dealerId,
+    'Dealer Name': r.dealerName,
+    'Amount (PKR)': r.amount,
+    'Narration': r.narration,
+    'Bill #': r.billNo ?? '',
+    'User': r.userName,
+    'Branch': r.brCode,
+  }));
+  if (receiptRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(receiptRows), 'DWR_REC_DealerReceipts');
+  }
+
+  const purchaseRows = (migration.purchaseRecords || []).map(p => ({
+    'Invoice SR #': p.srno,
+    'Date': p.date,
+    'Line #': p.lineNo,
+    'Item Code': p.itcode ?? '',
+    'Godown': p.godown,
+    'Qty': p.qty,
+    'Sale Rate (PKR)': p.saleRate ?? '',
+    'Engine #': p.engNo,
+    'Chassis #': p.chNo,
+    'Serial #': p.serialNo,
+    'Dealer ID': p.dealerId,
+    'CO Ref': p.coRef,
+    'User': p.userName,
+    'Remarks': p.remarks,
+    'Commitment': p.commitment,
+    'Cell #': p.cellNo,
+    'Sales Person': p.salePerson,
+  }));
+  if (purchaseRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purchaseRows), 'DWR_PUR_Vehicles');
+  }
+
+  const targetRows = (migration.dwrTargets || []).map(t => ({
+    'SR #': t.srno,
+    'Type': t.stype,
+    'Branch': t.brCode,
+    'Month': t.monthCode,
+    'Target (PKR)': t.targetAmount,
+  }));
+  if (targetRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(targetRows), 'DWR_TARGETS');
+  }
+
+  const chequeRows = (migration.cheques || []).map(c => ({
+    'SR #': c.srno,
+    'Cheque Date': c.chequeDate,
+    'Cheque #': c.chequeNo,
+    'Status': c.status,
+    'Amount (PKR)': c.amount,
+    'Dealer ID': c.dealerId,
+    'Category': c.category,
+  }));
+  if (chequeRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(chequeRows), 'DWR_SCH_Cheques');
+  }
+
+  const cashInvoiceRows = (migration.cashInvoices || []).map(c => ({
+    'SR #': c.srno,
+    'Bill #': c.billNo,
+    'Date': c.date,
+    'Entry Date': c.currDt,
+    'Customer': c.customerName,
+    'Phone': c.phone,
+    'CNIC / Alt': c.cnicOrAlt,
+    'Mode': c.paymentMode,
+    'Sales Person': c.salesPerson,
+    'Cash Amount (PKR)': c.cashAmount ?? '',
+    'Other / Exchange (PKR)': c.otherAmount,
+    'Address': c.address,
+    'Remarks': c.remarks,
+    'User': c.userName,
+    'Branch': c.brCode,
+  }));
+  if (cashInvoiceRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cashInvoiceRows), 'DWR_CASH_MST_Invoices');
+  }
+
+  const legacyDebitRows = (migration.legacyDebitAccounts || []).map(a => ({
+    'A/C #': a.acno,
+    'Monthly (PKR)': a.monthly,
+    'Total Months': a.totalMonths,
+    'Paid': a.paidCount,
+    'Unpaid': a.unpaidCount,
+    'Blank': a.blankCount,
+    'First Due Date': a.firstDueDate,
+    'Last Due Date': a.lastDueDate,
+    'Latest Balance': a.latestBalance ?? '',
+    'Branch': a.brCode,
+    'Legacy Date Typo Fixed': a.hasLegacyDateTypo ? 'YES (0223->2023)' : 'NO',
+  }));
+  for (const loop of migration.batch4Summary?.anomalousLoops || []) {
+    legacyDebitRows.push({
+      'A/C #': `${loop.acno} (LOOP SUMMARY)`,
+      'Monthly (PKR)': loop.monthly,
+      'Total Months': loop.rowCount,
+      'Paid': 0,
+      'Unpaid': 0,
+      'Blank': loop.rowCount,
+      'First Due Date': loop.firstDueDate,
+      'Last Due Date': loop.lastDueDate,
+      'Latest Balance': '',
+      'Branch': loop.brCode,
+      'Legacy Date Typo Fixed': loop.note,
+    });
+  }
+  if (legacyDebitRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(legacyDebitRows), 'DWR_DEBIT_Accounts');
+  }
+
+  const cashDtlRows = (migration.cashDetailLines || []).map(c => ({
+    'SR #': c.srno,
+    'Date': c.date,
+    'Godown': c.godown,
+    'Item Code': c.itcode,
+    'Item Name': c.itemName,
+    'Qty': c.qty,
+    'Sale Rate (PKR)': c.saleRate,
+    'Line Value (PKR)': Math.round((c.qty || 0) * (c.saleRate || 0)),
+    'Engine / Exchange Note': c.engNo,
+    'Chassis / Status': c.chNo,
+    'Reg No (Plate)': c.regNo,
+    'Serial No': c.serialNo,
+    'Colour': c.colour,
+    'Branch': c.brCode,
+    'Source Batch': c.sourceBatch,
+  }));
+  if (cashDtlRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cashDtlRows), 'DWR_CASH_DTL_Items');
+  }
+
+  const b5FormRows = (migration.batch5Forms || []).map(f => ({
+    'A/C #': f.acno,
+    'Old A/C': f.oldAcc,
+    'Customer': f.cname,
+    'Father': f.cfname,
+    'Mobile': f.cmobile,
+    'CNIC': f.cnewnic,
+    'Address': f.cresadd,
+    'Sector': f.sector,
+    'Type': f.typeForm,
+    'Item': f.mixItem,
+    'Total (PKR)': f.total,
+    'Advance (PKR)': f.advance,
+    'Months': f.noOfMonth,
+    'Date': f.date1,
+    'Due Date': f.duedate,
+    'Ref': f.refName,
+    'Engine No': f.engNo,
+    'Chassis No': f.chNo,
+    'G1 Name': f.g1Name,
+    'G1 Phone': f.g1Phres,
+    'G2 Name': f.g2Name,
+    'G2 Phone': f.g2Phoff,
+    'Commitment': f.commitment,
+    'Branch': f.brCode,
+    'User': f.userName,
+    'Last Action': f.lastAction,
+  }));
+  if (b5FormRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(b5FormRows), 'DWR_FORM_Batch5');
+  }
+
+  const b5SlipRows = (migration.batch5Slips || []).map(s => ({
+    'SR #': s.srno,
+    'Slip #': s.slip,
+    'A/C #': s.acno,
+    'Customer': s.cname,
+    'Date': s.date1,
+    'Amount (PKR)': s.amount,
+    'Type': s.stype,
+    'Collector': s.refRcv,
+    'Address': s.address,
+    'Remarks': s.remarks,
+    'Branch': s.brCode,
+    'User': s.userName,
+  }));
+  if (b5SlipRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(b5SlipRows), 'DWR_SLIP_DTL_Batch5');
+  }
+
+  const purMstRows = (migration.batch5PurMst || []).map(p => ({
+    'SR #': p.srno,
+    'Date': p.date,
+    'Dealer ID': p.idAc,
+    'CO Ref': p.coRef,
+    'Invoice No': p.invoiceNo,
+    'DC No': p.dcNo,
+    'Remarks': p.remarks,
+    'Commitment': p.commitment,
+    'Cell No': p.cellNo,
+    'Sales Person': p.salePerson,
+    'Branch': p.brCode,
+    'User': p.userName,
+  }));
+  if (purMstRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purMstRows), 'DWR_PUR_MST_Headers');
+  }
+
+  const branchRows = (migration.branches || []).map(b => ({
+    'Branch Code': b.brCode,
+    'Branch Name': b.name,
+    'Address': b.address,
+    'Phone 1': b.phone1,
+    'Phone 2': b.phone2,
+  }));
+  if (branchRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(branchRows), 'DWR_BRANCHES');
+  }
 
   const actRows = (migration.activities || []).map(a => ({
     'Seq #': a.sequenceNo,

@@ -1,3 +1,98 @@
+import {
+  PROVIDED_DWR_DEC20_AL_CHANGES_DUMP,
+  PROVIDED_DWR_TRAIL_BAL_PARTIES,
+  type ProvidedDwrTrialBalanceParty,
+} from './dwrDec20Dataset';
+import {
+  PROVIDED_DWR_STOCK_ITEMS,
+  PROVIDED_DWR_DEALER_RECEIPTS,
+  PROVIDED_DWR_PURCHASE_RECORDS,
+  PROVIDED_DWR_TARGETS,
+  PROVIDED_DWR_CHEQUES,
+  PROVIDED_DWR_SALE_RETURNS,
+  PROVIDED_DWR_EXTENDED_SUMMARY,
+  PROVIDED_DWR_REC_DEALER_NAMES,
+  type OracleDwrStockItem,
+  type OracleDwrDealerReceipt,
+  type OracleDwrPurchaseRecord,
+  type OracleDwrTargetRecord,
+  type OracleDwrChequeRecord,
+  type OracleDwrSaleReturnRecord,
+} from './dwrExtendedTablesDataset';
+import {
+  PROVIDED_DWR_CASH_INVOICES,
+  PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH4_SUMMARY,
+  type OracleDwrCashInvoiceRecord,
+  type OracleDwrLegacyDebitAccountSummary,
+  type OracleDwrLegacyDebitLine,
+  type OracleDwrAnomalousLoopSummary,
+} from './dwrBatch4Dataset';
+import {
+  PROVIDED_DWR_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH5_FORMS,
+  PROVIDED_DWR_BATCH5_SLIPS,
+  PROVIDED_DWR_BATCH5_DEBITS,
+  PROVIDED_DWR_BATCH5_PUR_MST,
+  PROVIDED_DWR_BATCH5_PUR_DTL,
+  PROVIDED_DWR_BRANCHES,
+  PROVIDED_DWR_APP_FORMS,
+  PROVIDED_DWR_BATCH5_SUMMARY,
+  type OracleDwrCashDtlLine,
+  type OracleDwrBatch5FormRecord,
+  type OracleDwrBatch5SlipRecord,
+  type OracleDwrBatch5DebitRecord,
+  type OracleDwrPurMstHeader,
+  type OracleDwrPurDtlTailLine,
+  type OracleDwrBranchRecord,
+  type OracleDwrAppFormRecord,
+} from './dwrBatch5Dataset';
+
+export type OracleDwrTrialBalanceParty = ProvidedDwrTrialBalanceParty;
+export {
+  PROVIDED_DWR_TRAIL_BAL_PARTIES,
+  PROVIDED_DWR_STOCK_ITEMS,
+  PROVIDED_DWR_DEALER_RECEIPTS,
+  PROVIDED_DWR_PURCHASE_RECORDS,
+  PROVIDED_DWR_TARGETS,
+  PROVIDED_DWR_CHEQUES,
+  PROVIDED_DWR_SALE_RETURNS,
+  PROVIDED_DWR_EXTENDED_SUMMARY,
+  PROVIDED_DWR_REC_DEALER_NAMES,
+  PROVIDED_DWR_CASH_INVOICES,
+  PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH4_SUMMARY,
+  PROVIDED_DWR_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH5_FORMS,
+  PROVIDED_DWR_BATCH5_SLIPS,
+  PROVIDED_DWR_BATCH5_DEBITS,
+  PROVIDED_DWR_BATCH5_PUR_MST,
+  PROVIDED_DWR_BATCH5_PUR_DTL,
+  PROVIDED_DWR_BRANCHES,
+  PROVIDED_DWR_APP_FORMS,
+  PROVIDED_DWR_BATCH5_SUMMARY,
+  type OracleDwrStockItem,
+  type OracleDwrDealerReceipt,
+  type OracleDwrPurchaseRecord,
+  type OracleDwrTargetRecord,
+  type OracleDwrChequeRecord,
+  type OracleDwrSaleReturnRecord,
+  type OracleDwrCashInvoiceRecord,
+  type OracleDwrLegacyDebitAccountSummary,
+  type OracleDwrLegacyDebitLine,
+  type OracleDwrAnomalousLoopSummary,
+  type OracleDwrCashDtlLine,
+  type OracleDwrBatch5FormRecord,
+  type OracleDwrBatch5SlipRecord,
+  type OracleDwrBatch5DebitRecord,
+  type OracleDwrPurMstHeader,
+  type OracleDwrPurDtlTailLine,
+  type OracleDwrBranchRecord,
+  type OracleDwrAppFormRecord,
+};
+
 export interface OracleSequenceInfo {
   name: string;
   startWith: number;
@@ -106,6 +201,10 @@ export interface OracleDwrFormRecord {
   g2Resadd?: string;
   g2Nic?: string;
   g2Phoff?: string;
+  engNo?: string;
+  chNo?: string;
+  cphRes?: string;
+  lp?: string;
 }
 
 export interface OracleDwrDebitRecord {
@@ -133,12 +232,32 @@ export interface OracleDwrRecoverySlipRecord {
   address: string;
   remarks: string;
   currDt: string;
+  originalDate?: string;
+  action?: 'INSERT' | 'UPDATE' | 'DELETE';
+}
+
+export interface OracleDwrCashSaleRecord {
+  srno: string;
+  date1: string;
+  cname: string;
+  mobile: string;
+  itcode: string;
+  itemName: string;
+  qty: number;
+  saleRate: number;
+  cashReceive: number;
+  btype: string;
+  advBooking: string;
+  brCode: string;
+  userName: string;
+  remarks: string;
 }
 
 export interface OracleAlChangesCollection {
   forms: OracleDwrFormRecord[];
   debits: OracleDwrDebitRecord[];
   recoverySlips: OracleDwrRecoverySlipRecord[];
+  cashSales?: OracleDwrCashSaleRecord[];
   rawChangeCount: number;
 }
 
@@ -185,9 +304,50 @@ export interface OracleMigrationSnapshot {
     forms?: number;
     debits?: number;
     recoverySlips?: number;
+    cashSales?: number;
+    trialBalanceParties?: number;
+    stockItems?: number;
+    dealerReceipts?: number;
+    purchaseRecords?: number;
+    purchaseHeadersIndexed?: number;
+    dwrTargets?: number;
+    cheques?: number;
+    saleReturns?: number;
+    cashInvoices?: number;
+    legacyDebitAccounts?: number;
+    legacyDebitLines?: number;
+    cashDetailLines?: number;
+    batch5Forms?: number;
+    batch5Slips?: number;
+    batch5Debits?: number;
+    batch5PurMst?: number;
+    batch5PurDtl?: number;
+    branches?: number;
+    appForms?: number;
   };
   activities: OracleActivityRecord[];
   alChanges?: OracleAlChangesCollection;
+  trialBalanceParties?: OracleDwrTrialBalanceParty[];
+  stockItems?: OracleDwrStockItem[];
+  dealerReceipts?: OracleDwrDealerReceipt[];
+  purchaseRecords?: OracleDwrPurchaseRecord[];
+  dwrTargets?: OracleDwrTargetRecord[];
+  cheques?: OracleDwrChequeRecord[];
+  saleReturns?: OracleDwrSaleReturnRecord[];
+  cashInvoices?: OracleDwrCashInvoiceRecord[];
+  legacyDebitAccounts?: OracleDwrLegacyDebitAccountSummary[];
+  legacyDebitLines?: OracleDwrLegacyDebitLine[];
+  batch4Summary?: typeof PROVIDED_DWR_BATCH4_SUMMARY;
+  extendedSummary?: typeof PROVIDED_DWR_EXTENDED_SUMMARY;
+  cashDetailLines?: OracleDwrCashDtlLine[];
+  batch5Forms?: OracleDwrBatch5FormRecord[];
+  batch5Slips?: OracleDwrBatch5SlipRecord[];
+  batch5Debits?: OracleDwrBatch5DebitRecord[];
+  batch5PurMst?: OracleDwrPurMstHeader[];
+  batch5PurDtl?: OracleDwrPurDtlTailLine[];
+  branches?: OracleDwrBranchRecord[];
+  appForms?: OracleDwrAppFormRecord[];
+  batch5Summary?: typeof PROVIDED_DWR_BATCH5_SUMMARY;
 }
 
 export interface LegacyModuleMapping {
@@ -581,7 +741,7 @@ SLIP_DTL INSERT <ROW><ACNO>AK-195</ACNO><CNAME>ALI RIZWI</CNAME><DATE1>2026-11-1
 1 ADMIN-1 1 dashboard.php VIEW DWR Activity #88 Record: acd502c736ef10e501f50838
 1 ADMIN-1 1 dashboard_summary.php VIEW DWR Activity #89 Record: 3c7aaaf5ee9f0aa146322ecd`;
 
-export const PROVIDED_DWR_COMPLETE_DUMP = `${PROVIDED_DWR_BACKUP_DUMP}\n${PROVIDED_DWR_DEC18_EXTENDED_DUMP}`;
+export const PROVIDED_DWR_COMPLETE_DUMP = `${PROVIDED_DWR_BACKUP_DUMP}\n${PROVIDED_DWR_DEC18_EXTENDED_DUMP}\n${PROVIDED_DWR_DEC20_AL_CHANGES_DUMP}`;
 
 function decodeRawInput(rawInput: string | ArrayBuffer | Uint8Array): { text: string; byteLength: number } {
   if (typeof rawInput === 'string') {
@@ -962,93 +1122,205 @@ export function parseOracleDumpContent(rawInput: string | ArrayBuffer | Uint8Arr
     });
   }
 
-  // 5C. AL_CHANGES XML <ROW> extraction (FORM, DEBIT, SLIP_DTL)
-  const forms: OracleDwrFormRecord[] = [];
-  const rawDebits: Array<Omit<OracleDwrDebitRecord, 'netActive'>> = [];
-  const recoverySlips: OracleDwrRecoverySlipRecord[] = [];
-  const seenXml = new Set<string>();
-  const rowXmlRegex = /<ROW>(?:<[A-Z0-9_]+>[^<]*<\/[A-Z0-9_]+>)+<\/ROW>/g;
+  // 5C. AL_CHANGES XML <ROW> extraction (FORM, DEBIT, SLIP_DTL, CASH_MST, CASH_DTL) with INSERT -> UPDATE -> DELETE reconciliation
+  const formMap = new Map<string, OracleDwrFormRecord>();
+  const rawDebitMap = new Map<string, Omit<OracleDwrDebitRecord, 'netActive'>>();
+  const slipMap = new Map<string, OracleDwrRecoverySlipRecord>();
+  const deletedSlipKeys = new Set<string>();
+  const cashMstMap = new Map<string, Record<string, string>>();
+  const cashDtlList: Record<string, string>[] = [];
+
+  const sanitizeIsoDate = (rawDate: string, fallbackDate: string): { date: string; originalDate?: string } => {
+    const cleanDt = (rawDate || '').slice(0, 10);
+    const fbDt = (fallbackDate || '').slice(0, 10);
+    if (!cleanDt || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDt)) {
+      return { date: fbDt || cleanDt };
+    }
+    const year = Number(cleanDt.slice(0, 4));
+    if (year < 2020 || year > 2027) {
+      return { date: fbDt || '2026-11-11', originalDate: cleanDt };
+    }
+    return { date: cleanDt };
+  };
+
+  const normalizeCollector = (refRcv: string): string => {
+    const clean = (refRcv || '').trim().toUpperCase();
+    if (clean === 'OUTEROUTER') return 'OUTER';
+    return clean;
+  };
+
+  const rowXmlRegex = /<ROW>(?:(?!<ROW>).)*?<\/ROW>/gs;
   let xmlMatch: RegExpExecArray | null;
 
   while ((xmlMatch = rowXmlRegex.exec(cleaned)) !== null) {
     const rowXml = xmlMatch[0];
-    if (seenXml.has(rowXml)) continue;
-    seenXml.add(rowXml);
-
     const ctx = cleaned.slice(Math.max(0, xmlMatch.index - 1200), xmlMatch.index);
-    const ctxMatches = [...ctx.matchAll(/\b(DEBIT|FORM|SLIP_DTL|[A-Z][A-Z0-9_]{1,25})\b[^A-Za-z<]{0,12}\b(INSERT|DELETE|UPDATE)\b/g)];
+    const ctxMatches = [...ctx.matchAll(/\b(DEBIT|FORM|SLIP_DTL|CASH_MST|CASH_DTL|[A-Z][A-Z0-9_]{1,25})\b[^A-Za-z<]{0,16}\b(INSERT|DELETE|UPDATE)\b/g)];
     const lastCtx = ctxMatches[ctxMatches.length - 1];
     let table = (lastCtx?.[1] || '').toUpperCase();
     const action = ((lastCtx?.[2] || 'INSERT').toUpperCase()) as 'INSERT' | 'DELETE' | 'UPDATE';
 
     const tags = parseXmlRowTags(rowXml);
-    if (!table) {
-      if ('SLIP' in tags) table = 'SLIP_DTL';
-      else if ('NO_OF_MONTH' in tags || 'MIX_ITEM' in tags) table = 'FORM';
-      else if ('DUDATE' in tags) table = 'DEBIT';
-    }
+    if ('SLIP' in tags && 'AMOUNT' in tags) table = 'SLIP_DTL';
+    else if ('NO_OF_MONTH' in tags || 'MIX_ITEM' in tags) table = 'FORM';
+    else if ('DUDATE' in tags && 'MONTHLY' in tags) table = 'DEBIT';
+    else if ('ITCODE' in tags && ('CR_QTY' in tags || 'SALE_RATE' in tags)) table = 'CASH_DTL';
+    else if ('CASH_RECEIVE' in tags || 'ADV_BOOKING' in tags || ('BTYPE' in tags && 'SRNO' in tags)) table = 'CASH_MST';
 
     if (table === 'FORM') {
-      forms.push({
-        acno: tags.ACNO || `DWR-FORM-${forms.length + 1}`,
+      const acno = (tags.ACNO || `DWR-FORM-${formMap.size + 1}`).trim();
+      const prev = formMap.get(acno);
+      const merged: OracleDwrFormRecord = {
+        acno,
+        ...(prev?.oldAcc ? { oldAcc: prev.oldAcc } : {}),
         ...(tags.OLD_ACC ? { oldAcc: tags.OLD_ACC } : {}),
-        cname: tags.CNAME || 'Walk-in Customer',
-        cfname: tags.CFNAME || '',
-        cmobile: tags.CMOBILE || '',
-        cnewnic: tags.CNEWNIC || '',
-        cresadd: tags.CRESADD || '',
-        total: Number(tags.TOTAL || 0) || 0,
-        advance: Number(tags.ADVANCE || 0) || 0,
-        noOfMonth: Number(tags.NO_OF_MONTH || 1) || 1,
-        date1: (tags.DATE1 || '').slice(0, 10),
-        duedate: (tags.DUEDATE || tags.DATE1 || '').slice(0, 10),
-        mixItem: tags.MIX_ITEM || 'Appliance',
-        sector: tags.SECTOR || '',
-        typeForm: tags.TYPE_FORM || '',
-        refName: tags.REF_NAME || '',
-        brCode: tags.BR_CODE || '1',
-        userName: tags.USER_NAME || 'ADMIN-1',
+        cname: tags.CNAME || prev?.cname || 'Walk-in Customer',
+        cfname: tags.CFNAME || prev?.cfname || '',
+        cmobile: tags.CMOBILE || prev?.cmobile || '',
+        cnewnic: tags.CNEWNIC || prev?.cnewnic || '',
+        cresadd: tags.CRESADD || prev?.cresadd || '',
+        total: tags.TOTAL ? Number(tags.TOTAL) || 0 : (prev?.total || 0),
+        advance: tags.ADVANCE ? Number(tags.ADVANCE) || 0 : (prev?.advance || 0),
+        noOfMonth: tags.NO_OF_MONTH ? Number(tags.NO_OF_MONTH) || 1 : (prev?.noOfMonth || 1),
+        date1: (tags.DATE1 || prev?.date1 || '').slice(0, 10),
+        duedate: (tags.DUEDATE || tags.DATE1 || prev?.duedate || '').slice(0, 10),
+        mixItem: tags.MIX_ITEM || prev?.mixItem || 'Appliance',
+        sector: tags.SECTOR || prev?.sector || '',
+        typeForm: tags.TYPE_FORM || prev?.typeForm || '',
+        refName: tags.REF_NAME || prev?.refName || '',
+        brCode: tags.BR_CODE || prev?.brCode || '1',
+        userName: tags.USER_NAME || prev?.userName || 'ADMIN-1',
+        ...(prev?.commitment ? { commitment: prev.commitment } : {}),
         ...(tags.COMMITMENT ? { commitment: tags.COMMITMENT } : {}),
-        currDt: (tags.CURR_DT || tags.DATE1 || '').slice(0, 10),
+        currDt: (tags.CURR_DT || tags.DATE1 || prev?.currDt || '').slice(0, 10),
+        ...(prev?.g1Name ? { g1Name: prev.g1Name } : {}),
         ...(tags.G1NAME ? { g1Name: tags.G1NAME } : {}),
+        ...(prev?.g1Fname ? { g1Fname: prev.g1Fname } : {}),
         ...(tags.G1FNAME ? { g1Fname: tags.G1FNAME } : {}),
+        ...(prev?.g1Resadd ? { g1Resadd: prev.g1Resadd } : {}),
         ...(tags.G1RESADD ? { g1Resadd: tags.G1RESADD } : {}),
+        ...(prev?.g1Nic ? { g1Nic: prev.g1Nic } : {}),
         ...(tags.G1NIC ? { g1Nic: tags.G1NIC } : {}),
+        ...(prev?.g1Prof ? { g1Prof: prev.g1Prof } : {}),
         ...(tags.G1PROF ? { g1Prof: tags.G1PROF } : {}),
+        ...(prev?.g1Phres ? { g1Phres: prev.g1Phres } : {}),
         ...(tags.G1PHRES ? { g1Phres: tags.G1PHRES } : {}),
+        ...(prev?.g2Name ? { g2Name: prev.g2Name } : {}),
         ...(tags.G2NAME ? { g2Name: tags.G2NAME } : {}),
+        ...(prev?.g2Fname ? { g2Fname: prev.g2Fname } : {}),
         ...(tags.G2FNAME ? { g2Fname: tags.G2FNAME } : {}),
+        ...(prev?.g2Resadd ? { g2Resadd: prev.g2Resadd } : {}),
         ...(tags.G2RESADD ? { g2Resadd: tags.G2RESADD } : {}),
+        ...(prev?.g2Nic ? { g2Nic: prev.g2Nic } : {}),
         ...(tags.G2NIC ? { g2Nic: tags.G2NIC } : {}),
+        ...(prev?.g2Phoff ? { g2Phoff: prev.g2Phoff } : {}),
         ...(tags.G2PHOFF ? { g2Phoff: tags.G2PHOFF } : {}),
-      });
+        ...(prev?.engNo ? { engNo: prev.engNo } : {}),
+        ...(tags.ENGNO ? { engNo: tags.ENGNO } : {}),
+        ...(prev?.chNo ? { chNo: prev.chNo } : {}),
+        ...(tags.CHNO ? { chNo: tags.CHNO } : {}),
+        ...(prev?.cphRes ? { cphRes: prev.cphRes } : {}),
+        ...(tags.CPHRES ? { cphRes: tags.CPHRES } : {}),
+        ...(prev?.lp ? { lp: prev.lp } : {}),
+        ...(tags.LP ? { lp: tags.LP } : {}),
+      };
+      formMap.set(acno, merged);
     } else if (table === 'DEBIT') {
-      rawDebits.push({
-        action,
-        acno: tags.ACNO || '',
-        monthly: Number(tags.MONTHLY || 0) || 0,
-        dudate: (tags.DUDATE || '').slice(0, 10),
-        brCode: tags.BR_CODE || '1',
-        ...(tags.INST_AMT ? { instAmt: Number(tags.INST_AMT) || 0 } : {}),
-        ...(tags.INST_DATE ? { instDate: tags.INST_DATE.slice(0, 10) } : {}),
-      });
+      const acno = (tags.ACNO || '').trim();
+      const dudate = (tags.DUDATE || '').slice(0, 10);
+      const debKey = `${acno}|${dudate}|${action}`;
+      if (!rawDebitMap.has(debKey)) {
+        rawDebitMap.set(debKey, {
+          action,
+          acno,
+          monthly: Number(tags.MONTHLY || 0) || 0,
+          dudate,
+          brCode: tags.BR_CODE || '1',
+          ...(tags.INST_AMT ? { instAmt: Number(tags.INST_AMT) || 0 } : {}),
+          ...(tags.INST_DATE ? { instDate: tags.INST_DATE.slice(0, 10) } : {}),
+        });
+      }
     } else if (table === 'SLIP_DTL') {
-      recoverySlips.push({
-        acno: tags.ACNO || '',
-        cname: tags.CNAME || 'DWR Customer',
-        date1: (tags.DATE1 || '').slice(0, 10),
-        slip: tags.SLIP || `SLIP-${recoverySlips.length + 1}`,
-        amount: Number(tags.AMOUNT || 0) || 0,
-        stype: tags.STYPE || 'RECOVERY',
-        srno: tags.SRNO || String(recoverySlips.length + 1),
-        brCode: tags.BR_CODE || '1',
-        userName: tags.USER_NAME || 'ADMIN-1',
-        refRcv: tags.REF_RCV || '',
-        address: tags.ADDRESS || '',
-        remarks: tags.REMARKS || '',
-        currDt: (tags.CURR_DT || tags.DATE1 || '').slice(0, 10),
+      const srno = (tags.SRNO || '').trim();
+      const slipKey = srno || `${tags.ACNO || ''}|${tags.SLIP || ''}|${(tags.DATE1 || '').slice(0, 10)}|${tags.AMOUNT || '0'}`;
+      if (action === 'DELETE') {
+        deletedSlipKeys.add(slipKey);
+        slipMap.delete(slipKey);
+        continue;
+      }
+      if (deletedSlipKeys.has(slipKey)) continue;
+
+      const prev = slipMap.get(slipKey);
+      const currDt = (tags.CURR_DT || prev?.currDt || tags.DATE1 || '').slice(0, 10);
+      const safeDt = sanitizeIsoDate(tags.DATE1 || prev?.date1 || currDt, currDt);
+      const baseRemarks = tags.REMARKS || prev?.remarks || '';
+      const origTag = safeDt.originalDate ? `[Orig Date: ${safeDt.originalDate}]` : '';
+      const mergedRemarks =
+        origTag && !baseRemarks.includes(origTag)
+          ? `${baseRemarks} ${origTag}`.trim()
+          : baseRemarks;
+
+      slipMap.set(slipKey, {
+        acno: tags.ACNO || prev?.acno || '',
+        cname: tags.CNAME || prev?.cname || 'DWR Customer',
+        date1: safeDt.date,
+        slip: tags.SLIP || prev?.slip || `SLIP-${slipMap.size + 1}`,
+        amount: tags.AMOUNT ? Number(tags.AMOUNT) || 0 : (prev?.amount || 0),
+        stype: tags.STYPE || prev?.stype || 'RECOVERY',
+        srno: srno || prev?.srno || String(slipMap.size + 1),
+        brCode: tags.BR_CODE || prev?.brCode || '1',
+        userName: tags.USER_NAME || prev?.userName || 'ADMIN-1',
+        refRcv: normalizeCollector(tags.REF_RCV || prev?.refRcv || ''),
+        address: tags.ADDRESS || prev?.address || '',
+        remarks: mergedRemarks,
+        currDt,
+        ...(safeDt.originalDate || prev?.originalDate ? { originalDate: safeDt.originalDate || prev?.originalDate } : {}),
+        action: prev ? (action === 'UPDATE' ? 'UPDATE' : prev.action) : action,
       });
+    } else if (table === 'CASH_MST') {
+      const srno = (tags.SRNO || '').trim();
+      if (srno && action !== 'DELETE') {
+        cashMstMap.set(srno, { ...(cashMstMap.get(srno) || {}), ...tags });
+      }
+    } else if (table === 'CASH_DTL') {
+      if (action !== 'DELETE') {
+        cashDtlList.push(tags);
+      }
     }
+  }
+
+  const forms = Array.from(formMap.values()).sort((a, b) => a.acno.localeCompare(b.acno));
+  const rawDebits = Array.from(rawDebitMap.values());
+  const recoverySlips = Array.from(slipMap.values()).sort((a, b) => (Number(a.srno) || 0) - (Number(b.srno) || 0));
+
+  const cashSales: OracleDwrCashSaleRecord[] = [];
+  const dtlBySrno = new Map<string, Record<string, string>[]>();
+  for (const d of cashDtlList) {
+    const sr = (d.SRNO || '').trim();
+    const list = dtlBySrno.get(sr) || [];
+    list.push(d);
+    dtlBySrno.set(sr, list);
+  }
+  for (const [srno, mst] of cashMstMap.entries()) {
+    const items = dtlBySrno.get(srno) || [{}];
+    items.forEach((dtl, idx) => {
+      cashSales.push({
+        srno: items.length > 1 ? `${srno}-${idx + 1}` : srno,
+        date1: (mst.DATE1 || mst.CURR_DT || '').slice(0, 10),
+        cname: mst.CNAME || 'Walk-in Cash Customer',
+        mobile: mst.CMOBILE || mst.MOBILE || '',
+        itcode: dtl.ITCODE || '',
+        itemName: dtl.ITEM_NAME || dtl.ITCODE || 'Cash Sale Item',
+        qty: Number(dtl.CR_QTY || dtl.QTY || 1) || 1,
+        saleRate: Number(dtl.SALE_RATE || mst.CASH_RECEIVE || 0) || 0,
+        cashReceive: Number(mst.CASH_RECEIVE || dtl.SALE_RATE || 0) || 0,
+        btype: mst.BTYPE || 'CASH',
+        advBooking: mst.ADV_BOOKING || '',
+        brCode: mst.BR_CODE || dtl.BR_CODE || '1',
+        userName: mst.USER_NAME || 'ADMIN-1',
+        remarks: mst.REMARKS || '',
+      });
+    });
   }
 
   const deletedDebitKeys = new Set(
@@ -1063,7 +1335,8 @@ export function parseOracleDumpContent(rawInput: string | ArrayBuffer | Uint8Arr
     forms,
     debits,
     recoverySlips,
-    rawChangeCount: forms.length + debits.length + recoverySlips.length,
+    ...(cashSales.length > 0 ? { cashSales } : {}),
+    rawChangeCount: forms.length + debits.length + recoverySlips.length + cashSales.length,
   };
 
   // 6. Aggregate unique operators
@@ -1224,3 +1497,367 @@ export async function fetchOracleMigrationFromServer(): Promise<OracleMigrationS
     return null;
   }
 }
+
+export interface DwrClientInquiryResult {
+  query: string;
+  forms: OracleDwrFormRecord[];
+  slips: OracleDwrRecoverySlipRecord[];
+  debits: OracleDwrDebitRecord[];
+  cashSales: OracleDwrCashSaleRecord[];
+  trialBalanceParties: OracleDwrTrialBalanceParty[];
+  stockItems: OracleDwrStockItem[];
+  dealerReceipts: OracleDwrDealerReceipt[];
+  purchaseRecords: OracleDwrPurchaseRecord[];
+  cashInvoices: OracleDwrCashInvoiceRecord[];
+  legacyDebitAccounts: OracleDwrLegacyDebitAccountSummary[];
+  anomalousLoops: OracleDwrAnomalousLoopSummary[];
+  cashDetailLines: OracleDwrCashDtlLine[];
+  batch5Forms: OracleDwrBatch5FormRecord[];
+  batch5Slips: OracleDwrBatch5SlipRecord[];
+  batch5PurMst: OracleDwrPurMstHeader[];
+  totalMatches: number;
+}
+
+export function searchDwrClientRecords(
+  snapshot: OracleMigrationSnapshot | null | undefined,
+  rawQuery: string,
+  maxPerGroup = 100
+): DwrClientInquiryResult {
+  const query = String(rawQuery || '').trim();
+  const q = query.toLowerCase();
+  const al = snapshot?.alChanges;
+  const partySource = snapshot?.trialBalanceParties || [];
+  const stockSource = snapshot?.stockItems || [];
+  const receiptSource = snapshot?.dealerReceipts || [];
+  const purchaseSource = snapshot?.purchaseRecords || [];
+  const cashInvoiceSource = snapshot?.cashInvoices || [];
+  const legacyDebitSource = snapshot?.legacyDebitAccounts || [];
+  const anomalousLoopSource = snapshot?.batch4Summary?.anomalousLoops || [];
+  const cashDetailSource = snapshot?.cashDetailLines || [];
+  const batch5FormSource = snapshot?.batch5Forms || [];
+  const batch5SlipSource = snapshot?.batch5Slips || [];
+  const batch5PurMstSource = snapshot?.batch5PurMst || [];
+  if (
+    !al &&
+    partySource.length === 0 &&
+    stockSource.length === 0 &&
+    receiptSource.length === 0 &&
+    purchaseSource.length === 0 &&
+    cashInvoiceSource.length === 0 &&
+    legacyDebitSource.length === 0 &&
+    anomalousLoopSource.length === 0 &&
+    cashDetailSource.length === 0 &&
+    batch5FormSource.length === 0 &&
+    batch5SlipSource.length === 0 &&
+    batch5PurMstSource.length === 0
+  ) {
+    return {
+      query,
+      forms: [],
+      slips: [],
+      debits: [],
+      cashSales: [],
+      trialBalanceParties: [],
+      stockItems: [],
+      dealerReceipts: [],
+      purchaseRecords: [],
+      cashInvoices: [],
+      legacyDebitAccounts: [],
+      anomalousLoops: [],
+      cashDetailLines: [],
+      batch5Forms: [],
+      batch5Slips: [],
+      batch5PurMst: [],
+      totalMatches: 0,
+    };
+  }
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const matchesAllTokens = (haystack: string): boolean => {
+    if (tokens.length === 0) return true;
+    const lower = haystack.toLowerCase();
+    return tokens.every(tok => lower.includes(tok));
+  };
+
+  const forms = (al?.forms || [])
+    .filter(f =>
+      matchesAllTokens(
+        [
+          f.acno,
+          f.oldAcc,
+          f.cname,
+          f.cfname,
+          f.cmobile,
+          f.cphRes,
+          f.cnewnic,
+          f.cresadd,
+          f.sector,
+          f.typeForm,
+          f.mixItem,
+          f.refName,
+          f.commitment,
+          f.engNo,
+          f.chNo,
+          f.g1Name,
+          f.g1Phres,
+          f.g2Name,
+          f.g2Phoff,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const slips = (al?.recoverySlips || [])
+    .filter(s =>
+      matchesAllTokens(
+        [s.acno, s.cname, s.slip, s.srno, s.refRcv, s.address, s.remarks, s.date1, s.userName]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const debits = (al?.debits || [])
+    .filter(d =>
+      matchesAllTokens([d.acno, d.dudate, d.action, String(d.monthly)].filter(Boolean).join(' '))
+    )
+    .slice(0, maxPerGroup);
+
+  const cashSales = (al?.cashSales || [])
+    .filter(c =>
+      matchesAllTokens(
+        [c.srno, c.cname, c.mobile, c.itcode, c.itemName, c.btype, c.date1, c.remarks]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const trialBalanceParties = partySource
+    .filter(p =>
+      matchesAllTokens(
+        [
+          p.name,
+          p.accountType,
+          p.openingBalance !== null ? String(p.openingBalance) : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const stockItems = stockSource
+    .filter(item =>
+      matchesAllTokens(
+        [
+          item.itcode,
+          item.name,
+          item.saleRate !== null ? String(item.saleRate) : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const dealerReceipts = receiptSource
+    .filter(r =>
+      matchesAllTokens(
+        [
+          r.srno,
+          r.date,
+          r.refInv,
+          r.dealerId,
+          r.dealerName,
+          r.narration,
+          r.billNo !== null ? String(r.billNo) : '',
+          String(r.amount),
+          r.userName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const purchaseRecords = purchaseSource
+    .filter(p =>
+      matchesAllTokens(
+        [
+          p.srno,
+          p.date,
+          p.itcode !== null ? String(p.itcode) : '',
+          p.godown,
+          p.engNo,
+          p.chNo,
+          p.serialNo,
+          p.coRef,
+          p.dealerId,
+          p.userName,
+          p.remarks,
+          p.commitment,
+          p.cellNo,
+          p.salePerson,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const cashInvoices = cashInvoiceSource
+    .filter(c =>
+      matchesAllTokens(
+        [
+          c.srno,
+          c.billNo,
+          c.date,
+          c.currDt,
+          c.customerName,
+          c.phone,
+          c.cnicOrAlt,
+          c.paymentMode,
+          c.salesPerson,
+          c.cashAmount !== null ? String(c.cashAmount) : '',
+          c.otherAmount > 0 ? String(c.otherAmount) : '',
+          c.address,
+          c.remarks,
+          c.userName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const legacyDebitAccounts = legacyDebitSource
+    .filter(a =>
+      matchesAllTokens(
+        [
+          a.acno,
+          a.firstDueDate,
+          a.lastDueDate,
+          String(a.monthly),
+          a.latestBalance !== null ? String(a.latestBalance) : '',
+          a.unpaidCount > 0 ? 'unpaid' : 'paid',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const anomalousLoops = anomalousLoopSource.filter(l =>
+    matchesAllTokens([l.acno, l.firstDueDate, l.lastDueDate, String(l.monthly), l.note, 'loop anomalous'].join(' '))
+  );
+
+  const cashDetailLines = cashDetailSource
+    .filter(c =>
+      matchesAllTokens(
+        [
+          c.srno,
+          c.date,
+          c.godown,
+          c.itcode,
+          c.itemName,
+          c.engNo,
+          c.chNo,
+          c.regNo,
+          c.serialNo,
+          c.colour,
+          String(c.saleRate),
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const batch5Forms = batch5FormSource
+    .filter(f =>
+      matchesAllTokens(
+        [
+          f.acno,
+          f.oldAcc,
+          f.cname,
+          f.cfname,
+          f.cmobile,
+          f.cnewnic,
+          f.cresadd,
+          f.mixItem,
+          f.sector,
+          f.typeForm,
+          f.refName,
+          f.commitment,
+          f.engNo,
+          f.chNo,
+          f.g1Name,
+          f.g1Phres,
+          f.g2Name,
+          f.g2Phoff,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const batch5Slips = batch5SlipSource
+    .filter(s =>
+      matchesAllTokens(
+        [s.srno, s.slip, s.acno, s.cname, s.date1, s.refRcv, s.address, s.remarks, s.userName]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  const batch5PurMst = batch5PurMstSource
+    .filter(p =>
+      matchesAllTokens(
+        [p.srno, p.date, p.idAc, p.coRef, p.invoiceNo, p.dcNo, p.remarks, p.userName, p.commitment, p.cellNo, p.salePerson]
+          .filter(Boolean)
+          .join(' ')
+      )
+    )
+    .slice(0, maxPerGroup);
+
+  return {
+    query,
+    forms,
+    slips,
+    debits,
+    cashSales,
+    trialBalanceParties,
+    stockItems,
+    dealerReceipts,
+    purchaseRecords,
+    cashInvoices,
+    legacyDebitAccounts,
+    anomalousLoops,
+    cashDetailLines,
+    batch5Forms,
+    batch5Slips,
+    batch5PurMst,
+    totalMatches:
+      forms.length +
+      slips.length +
+      debits.length +
+      cashSales.length +
+      trialBalanceParties.length +
+      stockItems.length +
+      dealerReceipts.length +
+      purchaseRecords.length +
+      cashInvoices.length +
+      legacyDebitAccounts.length +
+      anomalousLoops.length +
+      cashDetailLines.length +
+      batch5Forms.length +
+      batch5Slips.length +
+      batch5PurMst.length,
+  };
+}
+
