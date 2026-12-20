@@ -91,6 +91,19 @@ import {
   PROVIDED_DWR_BRANCHES,
   PROVIDED_DWR_APP_FORMS,
   PROVIDED_DWR_BATCH5_SUMMARY,
+  PROVIDED_DWR_BATCH6_CASH_INVOICES,
+  PROVIDED_DWR_BATCH6_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH6_SUMMARY,
+  PROVIDED_DWR_BATCH7_FORMS,
+  PROVIDED_DWR_BATCH7_SLIPS,
+  PROVIDED_DWR_BATCH7_DEBITS,
+  PROVIDED_DWR_BATCH7_SUMMARY,
+  PROVIDED_DWR_BATCH8_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH8_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH8_SUMMARY,
+  PROVIDED_DWR_BATCH9_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH9_SUMMARY,
   fetchOracleMigrationFromServer,
   idbLoadOracleMigrationSnapshot,
   idbSaveOracleMigrationSnapshot,
@@ -5267,13 +5280,73 @@ export function ingestOracleDumpMigration(
   const cheques = isFullDwrDataset ? PROVIDED_DWR_CHEQUES : [];
   const saleReturns = isFullDwrDataset ? PROVIDED_DWR_SALE_RETURNS : [];
   const recDealerNames = isFullDwrDataset ? PROVIDED_DWR_REC_DEALER_NAMES : [];
-  const cashInvoices = isFullDwrDataset ? PROVIDED_DWR_CASH_INVOICES : [];
-  const legacyDebitAccounts = isFullDwrDataset ? PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS : [];
-  const legacyDebitLines = isFullDwrDataset ? PROVIDED_DWR_LEGACY_DEBIT_LINES : [];
-  const cashDetailLines = isFullDwrDataset ? PROVIDED_DWR_CASH_DTL_LINES : [];
-  const batch5Forms = isFullDwrDataset ? PROVIDED_DWR_BATCH5_FORMS : [];
-  const batch5Slips = isFullDwrDataset ? PROVIDED_DWR_BATCH5_SLIPS : [];
-  const batch5Debits = isFullDwrDataset ? PROVIDED_DWR_BATCH5_DEBITS : [];
+  const cashInvoices = isFullDwrDataset
+    ? [...PROVIDED_DWR_BATCH6_CASH_INVOICES, ...PROVIDED_DWR_CASH_INVOICES]
+    : [];
+  const legacyDebitLines = isFullDwrDataset
+    ? [
+        ...PROVIDED_DWR_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH8_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
+      ]
+    : [];
+  const legacyDebitAccounts = isFullDwrDataset
+    ? (() => {
+        const acctMap = new Map<string, (typeof PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS)[number]>();
+        const combined = [
+          ...PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH8_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH9_LEGACY_DEBIT_ACCOUNTS,
+        ];
+        for (const a of combined) {
+          const existing = acctMap.get(a.acno);
+          if (!existing) {
+            acctMap.set(a.acno, { ...a });
+          } else {
+            const firstDueDate =
+              existing.firstDueDate && a.firstDueDate
+                ? existing.firstDueDate < a.firstDueDate
+                  ? existing.firstDueDate
+                  : a.firstDueDate
+                : existing.firstDueDate || a.firstDueDate;
+            const aIsNewer =
+              Boolean(a.lastDueDate) && (!existing.lastDueDate || a.lastDueDate >= existing.lastDueDate);
+            const lastDueDate = aIsNewer ? a.lastDueDate : existing.lastDueDate;
+            const latestBalance =
+              aIsNewer && a.latestBalance !== null
+                ? a.latestBalance
+                : existing.latestBalance !== null
+                ? existing.latestBalance
+                : a.latestBalance;
+            acctMap.set(a.acno, {
+              ...existing,
+              monthly: existing.monthly || a.monthly,
+              totalMonths: existing.totalMonths + a.totalMonths,
+              paidCount: existing.paidCount + a.paidCount,
+              unpaidCount: existing.unpaidCount + a.unpaidCount,
+              blankCount: existing.blankCount + a.blankCount,
+              firstDueDate,
+              lastDueDate,
+              latestBalance,
+              hasLegacyDateTypo: existing.hasLegacyDateTypo || a.hasLegacyDateTypo,
+            });
+          }
+        }
+        return Array.from(acctMap.values());
+      })()
+    : [];
+  const cashDetailLines = isFullDwrDataset
+    ? [...PROVIDED_DWR_CASH_DTL_LINES, ...PROVIDED_DWR_BATCH6_CASH_DTL_LINES]
+    : [];
+  const batch5Forms = isFullDwrDataset
+    ? [...PROVIDED_DWR_BATCH5_FORMS, ...PROVIDED_DWR_BATCH7_FORMS]
+    : [];
+  const batch5Slips = isFullDwrDataset
+    ? [...PROVIDED_DWR_BATCH5_SLIPS, ...PROVIDED_DWR_BATCH7_SLIPS]
+    : [];
+  const batch5Debits = isFullDwrDataset
+    ? [...PROVIDED_DWR_BATCH5_DEBITS, ...PROVIDED_DWR_BATCH7_DEBITS]
+    : [];
   const batch5PurMst = isFullDwrDataset ? PROVIDED_DWR_BATCH5_PUR_MST : [];
   const batch5PurDtl = isFullDwrDataset ? PROVIDED_DWR_BATCH5_PUR_DTL : [];
   const branches = isFullDwrDataset ? PROVIDED_DWR_BRANCHES : [];
@@ -5342,6 +5415,14 @@ export function ingestOracleDumpMigration(
     }
   }
 
+  const hasDec21Batch9Data =
+    isFullDwrDataset && (legacyDebitAccounts.length >= 2601 || legacyDebitLines.length >= 16393);
+  const hasDec21Batch8Data =
+    isFullDwrDataset && (legacyDebitAccounts.length >= 839 || legacyDebitLines.length >= 8572);
+  const hasDec21Batch7Data =
+    isFullDwrDataset && (batch5Forms.length >= 41 || batch5Slips.length >= 285 || batch5Debits.length >= 235);
+  const hasDec20Batch6Data =
+    isFullDwrDataset && (cashInvoices.length >= 8864 || cashDetailLines.length >= 5372);
   const hasDec20Batch5Data =
     isFullDwrDataset && (cashDetailLines.length >= 2000 || batch5Forms.length >= 40 || batch5PurMst.length >= 600);
   const hasDec20Batch4Data =
@@ -5359,7 +5440,15 @@ export function ingestOracleDumpMigration(
 
   const snapshot: OracleMigrationSnapshot = {
     version: 1,
-    datasetVersion: hasDec20Batch5Data
+    datasetVersion: hasDec21Batch9Data
+      ? 11
+      : hasDec21Batch8Data
+      ? 10
+      : hasDec21Batch7Data
+      ? 9
+      : hasDec20Batch6Data
+      ? 8
+      : hasDec20Batch5Data
       ? 7
       : hasDec20Batch4Data
       ? 6
@@ -5441,6 +5530,10 @@ export function ingestOracleDumpMigration(
     ...(isFullDwrDataset ? { batch4Summary: PROVIDED_DWR_BATCH4_SUMMARY } : {}),
     ...(isFullDwrDataset ? { extendedSummary: PROVIDED_DWR_EXTENDED_SUMMARY } : {}),
     ...(isFullDwrDataset ? { batch5Summary: PROVIDED_DWR_BATCH5_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch6Summary: PROVIDED_DWR_BATCH6_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch7Summary: PROVIDED_DWR_BATCH7_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch8Summary: PROVIDED_DWR_BATCH8_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch9Summary: PROVIDED_DWR_BATCH9_SUMMARY } : {}),
   };
 
   oracleMigrationSnapshot = snapshot;
@@ -5477,19 +5570,22 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
     const chosen = serverSnap || idbSnap;
     const needsDec20Upgrade =
       !chosen ||
-      (chosen.datasetVersion || 1) < 7 ||
+      (chosen.datasetVersion || 1) < 11 ||
       !chosen.auditTables?.length ||
       !chosen.alChanges?.rawChangeCount ||
       !chosen.trialBalanceParties?.length ||
       !chosen.dealerReceipts?.length ||
       !chosen.stockItems?.length ||
-      !chosen.cashInvoices?.length ||
-      !chosen.legacyDebitAccounts?.length ||
-      !chosen.cashDetailLines?.length ||
-      !chosen.batch5Forms?.length;
+      (chosen.cashInvoices?.length || 0) < 8864 ||
+      (chosen.legacyDebitAccounts?.length || 0) < 2601 ||
+      (chosen.legacyDebitLines?.length || 0) < 16393 ||
+      (chosen.cashDetailLines?.length || 0) < 5372 ||
+      (chosen.batch5Forms?.length || 0) < 41 ||
+      (chosen.batch5Slips?.length || 0) < 285 ||
+      (chosen.batch5Debits?.length || 0) < 235;
 
     if (needsDec20Upgrade) {
-      // Auto-ingest the complete DWR backup dump (Batch 5: +2,046 CASH_DTL, +40 FORM, +215 SLIP_DTL, +224 DEBIT, +671 PUR_MST, +51 PUR_DTL, 2 BRANCH, 79 APP_FORMS)
+      // Auto-ingest the complete DWR backup dump (Batch 9: +1,762 new / 20 merged legacy DEBIT accounts, +7,821 schedule lines)
       return ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
         sourceName: 'wr_backup_final_02122026.dmp',
         persistRemote: true,

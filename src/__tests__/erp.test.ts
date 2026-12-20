@@ -4054,7 +4054,7 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
       sourceName: 'wr_backup_final_02122026.dmp',
       persistRemote: false,
     });
-    expect(snapshot.datasetVersion).toBe(7);
+    expect(snapshot.datasetVersion).toBe(11);
     expect(snapshot.counts.activities).toBe(89);
     expect(snapshot.counts.auditTables).toBe(102);
     expect(snapshot.counts.forms).toBe(10);
@@ -4071,32 +4071,73 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(snapshot.counts.dwrTargets).toBe(16);
     expect(snapshot.counts.cheques).toBe(10);
     expect(snapshot.counts.saleReturns).toBe(1);
-    expect(snapshot.counts.cashInvoices).toBe(332);
-    expect(snapshot.cashInvoices).toHaveLength(332);
-    expect(snapshot.counts.legacyDebitAccounts).toBe(166);
-    expect(snapshot.legacyDebitAccounts).toHaveLength(166);
-    expect(snapshot.counts.legacyDebitLines).toBe(1707);
-    expect(snapshot.legacyDebitLines).toHaveLength(1707);
+    expect(snapshot.counts.cashInvoices).toBe(8864);
+    expect(snapshot.cashInvoices).toHaveLength(8864);
+    expect(snapshot.counts.legacyDebitAccounts).toBe(2601);
+    expect(snapshot.legacyDebitAccounts).toHaveLength(2601);
+    expect(new Set(snapshot.legacyDebitAccounts!.map(a => a.acno)).size).toBe(2601);
+    expect(snapshot.counts.legacyDebitLines).toBe(16393);
+    expect(snapshot.legacyDebitLines).toHaveLength(16393);
     expect(snapshot.batch4Summary?.cashTotalAmount).toBe(7080750);
     expect(snapshot.batch4Summary?.anomalousLoops[0]?.acno).toBe('G-269');
     expect(snapshot.batch4Summary?.anomalousLoops[0]?.rowCount).toBe(4318);
-    expect(snapshot.counts.cashDetailLines).toBe(2046);
-    expect(snapshot.cashDetailLines).toHaveLength(2046);
-    expect(snapshot.counts.batch5Forms).toBe(40);
-    expect(snapshot.batch5Forms).toHaveLength(40);
-    expect(snapshot.counts.batch5Slips).toBe(215);
-    expect(snapshot.batch5Slips).toHaveLength(215);
-    expect(snapshot.counts.batch5Debits).toBe(224);
+    expect(snapshot.counts.cashDetailLines).toBe(5372);
+    expect(snapshot.cashDetailLines).toHaveLength(5372);
+    expect(snapshot.counts.batch5Forms).toBe(41);
+    expect(snapshot.batch5Forms).toHaveLength(41);
+    expect(snapshot.counts.batch5Slips).toBe(285);
+    expect(snapshot.batch5Slips).toHaveLength(285);
+    expect(snapshot.counts.batch5Debits).toBe(235);
     expect(snapshot.counts.batch5PurMst).toBe(671);
     expect(snapshot.counts.batch5PurDtl).toBe(51);
     expect(snapshot.counts.branches).toBe(2);
     expect(snapshot.counts.appForms).toBe(79);
     expect(snapshot.batch5Summary?.duplicateFilesSkipped).toBe(2);
     expect(snapshot.batch5Summary?.redactedSecurityRecords.muserRowsSkipped).toBe(18);
+    expect(snapshot.batch6Summary?.cashMstCount).toBe(8532);
+    expect(snapshot.batch6Summary?.cashMstOverlapBatch4).toBe(0);
+    expect(snapshot.batch6Summary?.cashMstTotalCash).toBe(157840234.25);
+    expect(snapshot.batch6Summary?.cashDtlLineCount).toBe(3326);
+    expect(snapshot.batch6Summary?.cashDtlOverlapBatch5).toBe(0);
+    expect(snapshot.batch6Summary?.cashDtlTotalSaleValue).toBe(81691207);
+    expect(snapshot.batch7Summary?.newFormsCount).toBe(1);
+    expect(snapshot.batch7Summary?.newSlipsCount).toBe(70);
+    expect(snapshot.batch7Summary?.newSlipsTotalAmount).toBe(351800);
+    expect(snapshot.batch7Summary?.newDebitsCount).toBe(11);
+    expect(snapshot.batch7Summary?.deletedLegacyDebitsOmitted).toBe(10);
+    expect(snapshot.batch8Summary?.legacyDebitAccountCount).toBe(673);
+    expect(snapshot.batch8Summary?.legacyDebitLineCount).toBe(6865);
+    expect(snapshot.batch8Summary?.br2AccountCount).toBe(60);
+    expect(snapshot.batch8Summary?.duplicatesSkipped).toBe(0);
+    expect(snapshot.batch8Summary?.truncatedBoundaryRowsSkipped).toBe(2);
+    expect(snapshot.batch9Summary?.legacyDebitLineCount).toBe(7821);
+    expect(snapshot.batch9Summary?.brandNewAccountCount).toBe(1762);
+    expect(snapshot.batch9Summary?.spanningBatch8AccountCount).toBe(20);
+    expect(snapshot.batch9Summary?.duplicatesSkippedBatch8).toBe(23);
+    expect(snapshot.batch9Summary?.duplicatesSkippedInternal).toBe(57);
+    expect(snapshot.batch9Summary?.truncatedBoundaryRowsSkipped).toBe(2);
+    expect(snapshot.batch9Summary?.mergedTotalLegacyAccounts).toBe(2601);
+    expect(snapshot.batch9Summary?.mergedTotalLegacyLines).toBe(16393);
     const b5Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch5Dataset.ts'), 'utf8');
     expect(b5Src).not.toContain('<PSD>');
     expect(b5Src).not.toContain('ACCT/ORACLE1@XE');
     expect(b5Src).not.toContain('158.220.84.99');
+    const b6Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch6Dataset.ts'), 'utf8');
+    expect(b6Src).not.toContain('<PSD>');
+    expect(b6Src).not.toContain('ACCT/ORACLE1@XE');
+    expect(b6Src).not.toContain('158.220.84.99');
+    const b7Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch7Dataset.ts'), 'utf8');
+    expect(b7Src).not.toContain('<PSD>');
+    expect(b7Src).not.toContain('ACCT/ORACLE1@XE');
+    expect(b7Src).not.toContain('158.220.84.99');
+    const b8Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch8Dataset.ts'), 'utf8');
+    expect(b8Src).not.toContain('<PSD>');
+    expect(b8Src).not.toContain('ACCT/ORACLE1@XE');
+    expect(b8Src).not.toContain('158.220.84.99');
+    const b9Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch9Dataset.ts'), 'utf8');
+    expect(b9Src).not.toContain('<PSD>');
+    expect(b9Src).not.toContain('ACCT/ORACLE1@XE');
+    expect(b9Src).not.toContain('158.220.84.99');
     // 53 TRAIL_BAL_DUMMY dealers + 7 brand-new REC_DTL dealers (28 already existed) = 60 unique SUP-DWR-* suppliers
     expect(getSuppliers().filter(s => s.id.startsWith('SUP-DWR-'))).toHaveLength(60);
     // Verify SRNO 1468 boundary splice & no itcode 538/938 collision
@@ -4340,12 +4381,12 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     const purRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_PUR_Vehicles']) as Array<Record<string, any>>;
     expect(purRows).toHaveLength(1367);
     const cashInvRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_CASH_MST_Invoices']) as Array<Record<string, any>>;
-    expect(cashInvRows).toHaveLength(332);
+    expect(cashInvRows).toHaveLength(8864);
     const legacyDebitRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_DEBIT_Accounts']) as Array<Record<string, any>>;
-    expect(legacyDebitRows).toHaveLength(167); // 166 accounts + 1 G-269 loop summary
-    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_CASH_DTL_Items'])).toHaveLength(2046);
-    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_FORM_Batch5'])).toHaveLength(40);
-    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_SLIP_DTL_Batch5'])).toHaveLength(215);
+    expect(legacyDebitRows).toHaveLength(2602); // 2,601 unique accounts (166 B4 + 673 B8 + 1,762 B9) + 1 G-269 loop summary
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_CASH_DTL_Items'])).toHaveLength(5372);
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_FORM_Batch5'])).toHaveLength(41);
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_SLIP_DTL_Batch5'])).toHaveLength(285);
     expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_PUR_MST_Headers'])).toHaveLength(671);
     expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_BRANCHES'])).toHaveLength(2);
 
@@ -4433,6 +4474,37 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(byZiman.batch5Slips.some(s => s.srno === '171761' && s.amount === 8000)).toBe(true);
     const byPur1011 = searchDwrClientRecords(baseSnap, '1011');
     expect(byPur1011.batch5PurMst.some(p => p.srno === '858' && p.coRef === '1011')).toBe(true);
+
+    // Search Batch 6 records: CASH_MST invoices (BR1 & BR2, historical 2019..2026) and CASH_DTL continuation
+    const byAsifQasmi = searchDwrClientRecords(baseSnap, 'SYED ASIF QASMI');
+    expect(byAsifQasmi.cashInvoices.some(c => c.srno === 6740 && c.billNo === '6150' && c.cashAmount === 15500)).toBe(true);
+    const byBill9734 = searchDwrClientRecords(baseSnap, '9734');
+    expect(byBill9734.cashInvoices.some(c => c.srno === 8646 && c.customerName === 'ZAHIR SAHAB' && c.userName === 'NAQACH')).toBe(true);
+    const byBr2 = searchDwrClientRecords(baseSnap, 'KAMRAN SIDEQUI br2');
+    expect(byBr2.cashInvoices.some(c => c.srno === 1511 && c.brCode === 2 && c.cashAmount === 63000)).toBe(true);
+    const byPel2200 = searchDwrClientRecords(baseSnap, 'FRIDGE PEL 2200GD');
+    expect(byPel2200.cashDetailLines.some(c => c.srno === '4247' && c.saleRate === 16000)).toBe(true);
+
+    // Search Batch 7 records: new FORM MO-1763 and new SLIP_DTL rows (with decoded XML entities)
+    const byNazeer = searchDwrClientRecords(baseSnap, 'MO-1763');
+    expect(byNazeer.batch5Forms.some(f => f.acno === 'MO-1763' && f.cname === 'NAZEER' && f.total === 42000)).toBe(true);
+    const byTcl40 = searchDwrClientRecords(baseSnap, '40S51K');
+    expect(byTcl40.batch5Slips.some(s => s.srno === '172108' && s.remarks === 'LED TCL 40" 40S51K')).toBe(true);
+
+    // Search Batch 8 records: legacy DEBIT accounts (BR1 & BR2)
+    const byI1487 = searchDwrClientRecords(baseSnap, 'I-1487');
+    expect(byI1487.legacyDebitAccounts.some(a => a.acno === 'I-1487' && a.totalMonths === 16 && a.paidCount === 7)).toBe(true);
+    const byK1Br2 = searchDwrClientRecords(baseSnap, 'K-1 br2');
+    expect(byK1Br2.legacyDebitAccounts.some(a => a.acno === 'K-1' && a.brCode === 2 && a.unpaidCount === 21)).toBe(true);
+    const byMo1122 = searchDwrClientRecords(baseSnap, 'MO-1122');
+    expect(byMo1122.legacyDebitAccounts.some(a => a.acno === 'MO-1122' && a.monthly === 3500 && a.totalMonths === 7)).toBe(true);
+    // Search Batch 9 records: merged spanning account + new BR1 & BR2 accounts
+    const byAi605 = searchDwrClientRecords(baseSnap, 'AI-605');
+    expect(byAi605.legacyDebitAccounts.some(a => a.acno === 'AI-605' && a.totalMonths === 3 && a.paidCount === 3)).toBe(true);
+    const byAj733 = searchDwrClientRecords(baseSnap, 'AJ-733');
+    expect(byAj733.legacyDebitAccounts.some(a => a.acno === 'AJ-733' && a.totalMonths === 6 && a.unpaidCount === 1)).toBe(true);
+    const byK219Br2 = searchDwrClientRecords(baseSnap, 'K-219 br2');
+    expect(byK219Br2.legacyDebitAccounts.some(a => a.acno === 'K-219' && a.brCode === 2 && a.totalMonths === 20)).toBe(true);
 
     // Re-ingesting a future additive dump with SLIP_DTL UPDATE/DELETE + CASH_MST/CASH_DTL
     const futureBatch = `

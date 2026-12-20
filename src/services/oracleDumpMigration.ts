@@ -48,6 +48,27 @@ import {
   type OracleDwrBranchRecord,
   type OracleDwrAppFormRecord,
 } from './dwrBatch5Dataset';
+import {
+  PROVIDED_DWR_BATCH6_CASH_INVOICES,
+  PROVIDED_DWR_BATCH6_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH6_SUMMARY,
+} from './dwrBatch6Dataset';
+import {
+  PROVIDED_DWR_BATCH7_FORMS,
+  PROVIDED_DWR_BATCH7_SLIPS,
+  PROVIDED_DWR_BATCH7_DEBITS,
+  PROVIDED_DWR_BATCH7_SUMMARY,
+} from './dwrBatch7Dataset';
+import {
+  PROVIDED_DWR_BATCH8_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH8_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH8_SUMMARY,
+} from './dwrBatch8Dataset';
+import {
+  PROVIDED_DWR_BATCH9_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH9_SUMMARY,
+} from './dwrBatch9Dataset';
 
 export type OracleDwrTrialBalanceParty = ProvidedDwrTrialBalanceParty;
 export {
@@ -73,6 +94,19 @@ export {
   PROVIDED_DWR_BRANCHES,
   PROVIDED_DWR_APP_FORMS,
   PROVIDED_DWR_BATCH5_SUMMARY,
+  PROVIDED_DWR_BATCH6_CASH_INVOICES,
+  PROVIDED_DWR_BATCH6_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH6_SUMMARY,
+  PROVIDED_DWR_BATCH7_FORMS,
+  PROVIDED_DWR_BATCH7_SLIPS,
+  PROVIDED_DWR_BATCH7_DEBITS,
+  PROVIDED_DWR_BATCH7_SUMMARY,
+  PROVIDED_DWR_BATCH8_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH8_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH8_SUMMARY,
+  PROVIDED_DWR_BATCH9_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH9_SUMMARY,
   type OracleDwrStockItem,
   type OracleDwrDealerReceipt,
   type OracleDwrPurchaseRecord,
@@ -348,6 +382,10 @@ export interface OracleMigrationSnapshot {
   branches?: OracleDwrBranchRecord[];
   appForms?: OracleDwrAppFormRecord[];
   batch5Summary?: typeof PROVIDED_DWR_BATCH5_SUMMARY;
+  batch6Summary?: typeof PROVIDED_DWR_BATCH6_SUMMARY;
+  batch7Summary?: typeof PROVIDED_DWR_BATCH7_SUMMARY;
+  batch8Summary?: typeof PROVIDED_DWR_BATCH8_SUMMARY;
+  batch9Summary?: typeof PROVIDED_DWR_BATCH9_SUMMARY;
 }
 
 export interface LegacyModuleMapping {
@@ -1726,6 +1764,7 @@ export function searchDwrClientRecords(
           c.address,
           c.remarks,
           c.userName,
+          c.brCode === 2 ? 'branch 2 br2 br-2' : 'branch 1 br1 br-1',
         ]
           .filter(Boolean)
           .join(' ')
@@ -1743,6 +1782,7 @@ export function searchDwrClientRecords(
           String(a.monthly),
           a.latestBalance !== null ? String(a.latestBalance) : '',
           a.unpaidCount > 0 ? 'unpaid' : 'paid',
+          a.brCode === 2 ? 'branch 2 br2 br-2' : 'branch 1 br1 br-1',
         ]
           .filter(Boolean)
           .join(' ')

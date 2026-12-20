@@ -547,8 +547,8 @@ export const ClientInquiryFinder: React.FC<ClientInquiryFinderProps> = ({
               ...(totalDealerReceipts > 0 ? [{ id: 'receipts' as const, label: `Receipts (${results.dealerReceipts.length})` }] : []),
               ...(totalStockItems > 0 ? [{ id: 'stock' as const, label: `Stock (${results.stockItems.length})` }] : []),
               ...(totalPurchaseRecords > 0 ? [{ id: 'purchases' as const, label: `Purchases (${results.purchaseRecords.length})` }] : []),
-              ...(totalCashInvoices > 0 ? [{ id: 'cashBills' as const, label: `Cash Bills (${results.cashInvoices.length})` }] : []),
-              ...(totalCashDetailLines > 0 ? [{ id: 'cashItems' as const, label: `Cash Items (${results.cashDetailLines.length})` }] : []),
+              ...(totalCashInvoices > 0 ? [{ id: 'cashBills' as const, label: `Cash Bills (${query.trim() ? results.cashInvoices.length : totalCashInvoices})` }] : []),
+              ...(totalCashDetailLines > 0 ? [{ id: 'cashItems' as const, label: `Cash Items (${query.trim() ? results.cashDetailLines.length : totalCashDetailLines})` }] : []),
               ...(totalBatch5Forms > 0 ? [{ id: 'b5Forms' as const, label: `Batch5 A/Cs (${results.batch5Forms.length})` }] : []),
               ...(totalBatch5Slips > 0 ? [{ id: 'b5Slips' as const, label: `Batch5 Slips (${results.batch5Slips.length})` }] : []),
               ...(totalBatch5PurMst > 0 ? [{ id: 'purHeaders' as const, label: `PUR Headers (${results.batch5PurMst.length})` }] : []),
@@ -1002,8 +1002,10 @@ export const ClientInquiryFinder: React.FC<ClientInquiryFinderProps> = ({
           {showCashInvoices && (
             <div>
               <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                Cash Sale Invoices — CASH_MST ({results.cashInvoices.length}
-                {visibleCashInvoices.length < results.cashInvoices.length ? `, showing ${visibleCashInvoices.length} — open Cash Bills tab to see all` : ''})
+                Cash Sale Invoices — CASH_MST ({query.trim() ? results.cashInvoices.length : totalCashInvoices}
+                {visibleCashInvoices.length < (query.trim() ? results.cashInvoices.length : totalCashInvoices)
+                  ? `, showing ${visibleCashInvoices.length}${!query.trim() ? ' — use search to filter all' : ''}`
+                  : ''})
               </h4>
               <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg max-h-[340px] overflow-y-auto">
                 <table className="w-full text-left border-collapse text-xs">
@@ -1021,7 +1023,7 @@ export const ClientInquiryFinder: React.FC<ClientInquiryFinderProps> = ({
                     {visibleCashInvoices.map(c => (
                       <tr key={c.srno} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="py-2 px-3 font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          #{c.srno}{c.billNo ? ` · ${c.billNo}` : ''}
+                          #{c.srno}{c.billNo ? ` · ${c.billNo}` : ''}{c.brCode === 2 ? ' · BR2' : ''}
                         </td>
                         <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           {c.date}
@@ -1076,7 +1078,7 @@ export const ClientInquiryFinder: React.FC<ClientInquiryFinderProps> = ({
                     {visibleLegacyDebits.map(a => (
                       <tr key={a.acno} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="py-2 px-3 font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {a.acno}
+                          {a.acno}{a.brCode === 2 ? ' · BR2' : ''}
                         </td>
                         <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           {a.firstDueDate} to {a.lastDueDate}
@@ -1123,8 +1125,10 @@ export const ClientInquiryFinder: React.FC<ClientInquiryFinderProps> = ({
           {showCashItems && (
             <div>
               <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                Cash Sale Line Items — CASH_DTL ({results.cashDetailLines.length}
-                {visibleCashItems.length < results.cashDetailLines.length ? `, showing ${visibleCashItems.length} — open Cash Items tab to see all` : ''})
+                Cash Sale Line Items — CASH_DTL ({query.trim() ? results.cashDetailLines.length : totalCashDetailLines}
+                {visibleCashItems.length < (query.trim() ? results.cashDetailLines.length : totalCashDetailLines)
+                  ? `, showing ${visibleCashItems.length}${!query.trim() ? ' — use search to filter all' : ''}`
+                  : ''})
               </h4>
               <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg max-h-[340px] overflow-y-auto">
                 <table className="w-full text-left border-collapse text-xs">
