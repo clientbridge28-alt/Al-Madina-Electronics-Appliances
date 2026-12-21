@@ -104,6 +104,8 @@ import {
   PROVIDED_DWR_BATCH9_LEGACY_DEBIT_ACCOUNTS,
   PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
   PROVIDED_DWR_BATCH9_SUMMARY,
+  PROVIDED_DWR_BATCH10_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH10_SUMMARY,
   fetchOracleMigrationFromServer,
   idbLoadOracleMigrationSnapshot,
   idbSaveOracleMigrationSnapshot,
@@ -5336,7 +5338,11 @@ export function ingestOracleDumpMigration(
       })()
     : [];
   const cashDetailLines = isFullDwrDataset
-    ? [...PROVIDED_DWR_CASH_DTL_LINES, ...PROVIDED_DWR_BATCH6_CASH_DTL_LINES]
+    ? [
+        ...PROVIDED_DWR_CASH_DTL_LINES,
+        ...PROVIDED_DWR_BATCH6_CASH_DTL_LINES,
+        ...PROVIDED_DWR_BATCH10_CASH_DTL_LINES,
+      ]
     : [];
   const batch5Forms = isFullDwrDataset
     ? [...PROVIDED_DWR_BATCH5_FORMS, ...PROVIDED_DWR_BATCH7_FORMS]
@@ -5415,6 +5421,8 @@ export function ingestOracleDumpMigration(
     }
   }
 
+  const hasDec21Batch10Data =
+    isFullDwrDataset && cashDetailLines.length >= 10052;
   const hasDec21Batch9Data =
     isFullDwrDataset && (legacyDebitAccounts.length >= 2601 || legacyDebitLines.length >= 16393);
   const hasDec21Batch8Data =
@@ -5440,7 +5448,9 @@ export function ingestOracleDumpMigration(
 
   const snapshot: OracleMigrationSnapshot = {
     version: 1,
-    datasetVersion: hasDec21Batch9Data
+    datasetVersion: hasDec21Batch10Data
+      ? 12
+      : hasDec21Batch9Data
       ? 11
       : hasDec21Batch8Data
       ? 10
@@ -5534,6 +5544,7 @@ export function ingestOracleDumpMigration(
     ...(isFullDwrDataset ? { batch7Summary: PROVIDED_DWR_BATCH7_SUMMARY } : {}),
     ...(isFullDwrDataset ? { batch8Summary: PROVIDED_DWR_BATCH8_SUMMARY } : {}),
     ...(isFullDwrDataset ? { batch9Summary: PROVIDED_DWR_BATCH9_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch10Summary: PROVIDED_DWR_BATCH10_SUMMARY } : {}),
   };
 
   oracleMigrationSnapshot = snapshot;
@@ -5570,7 +5581,7 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
     const chosen = serverSnap || idbSnap;
     const needsDec20Upgrade =
       !chosen ||
-      (chosen.datasetVersion || 1) < 11 ||
+      (chosen.datasetVersion || 1) < 12 ||
       !chosen.auditTables?.length ||
       !chosen.alChanges?.rawChangeCount ||
       !chosen.trialBalanceParties?.length ||
@@ -5579,13 +5590,13 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
       (chosen.cashInvoices?.length || 0) < 8864 ||
       (chosen.legacyDebitAccounts?.length || 0) < 2601 ||
       (chosen.legacyDebitLines?.length || 0) < 16393 ||
-      (chosen.cashDetailLines?.length || 0) < 5372 ||
+      (chosen.cashDetailLines?.length || 0) < 10052 ||
       (chosen.batch5Forms?.length || 0) < 41 ||
       (chosen.batch5Slips?.length || 0) < 285 ||
       (chosen.batch5Debits?.length || 0) < 235;
 
     if (needsDec20Upgrade) {
-      // Auto-ingest the complete DWR backup dump (Batch 9: +1,762 new / 20 merged legacy DEBIT accounts, +7,821 schedule lines)
+      // Auto-ingest the complete DWR backup dump (Batch 10: +4,680 CASH_DTL lines, SRNO 909..6282 gap completed, total 10,052)
       return ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
         sourceName: 'wr_backup_final_02122026.dmp',
         persistRemote: true,

@@ -69,6 +69,10 @@ import {
   PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
   PROVIDED_DWR_BATCH9_SUMMARY,
 } from './dwrBatch9Dataset';
+import {
+  PROVIDED_DWR_BATCH10_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH10_SUMMARY,
+} from './dwrBatch10Dataset';
 
 export type OracleDwrTrialBalanceParty = ProvidedDwrTrialBalanceParty;
 export {
@@ -107,6 +111,8 @@ export {
   PROVIDED_DWR_BATCH9_LEGACY_DEBIT_ACCOUNTS,
   PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
   PROVIDED_DWR_BATCH9_SUMMARY,
+  PROVIDED_DWR_BATCH10_CASH_DTL_LINES,
+  PROVIDED_DWR_BATCH10_SUMMARY,
   type OracleDwrStockItem,
   type OracleDwrDealerReceipt,
   type OracleDwrPurchaseRecord,
@@ -386,6 +392,7 @@ export interface OracleMigrationSnapshot {
   batch7Summary?: typeof PROVIDED_DWR_BATCH7_SUMMARY;
   batch8Summary?: typeof PROVIDED_DWR_BATCH8_SUMMARY;
   batch9Summary?: typeof PROVIDED_DWR_BATCH9_SUMMARY;
+  batch10Summary?: typeof PROVIDED_DWR_BATCH10_SUMMARY;
 }
 
 export interface LegacyModuleMapping {

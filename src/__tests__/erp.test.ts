@@ -4054,7 +4054,7 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
       sourceName: 'wr_backup_final_02122026.dmp',
       persistRemote: false,
     });
-    expect(snapshot.datasetVersion).toBe(11);
+    expect(snapshot.datasetVersion).toBe(12);
     expect(snapshot.counts.activities).toBe(89);
     expect(snapshot.counts.auditTables).toBe(102);
     expect(snapshot.counts.forms).toBe(10);
@@ -4081,8 +4081,8 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(snapshot.batch4Summary?.cashTotalAmount).toBe(7080750);
     expect(snapshot.batch4Summary?.anomalousLoops[0]?.acno).toBe('G-269');
     expect(snapshot.batch4Summary?.anomalousLoops[0]?.rowCount).toBe(4318);
-    expect(snapshot.counts.cashDetailLines).toBe(5372);
-    expect(snapshot.cashDetailLines).toHaveLength(5372);
+    expect(snapshot.counts.cashDetailLines).toBe(10052);
+    expect(snapshot.cashDetailLines).toHaveLength(10052);
     expect(snapshot.counts.batch5Forms).toBe(41);
     expect(snapshot.batch5Forms).toHaveLength(41);
     expect(snapshot.counts.batch5Slips).toBe(285);
@@ -4099,7 +4099,7 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(snapshot.batch6Summary?.cashMstTotalCash).toBe(157840234.25);
     expect(snapshot.batch6Summary?.cashDtlLineCount).toBe(3326);
     expect(snapshot.batch6Summary?.cashDtlOverlapBatch5).toBe(0);
-    expect(snapshot.batch6Summary?.cashDtlTotalSaleValue).toBe(81691207);
+    expect(snapshot.batch6Summary?.cashDtlTotalSaleValue).toBe(81781207);
     expect(snapshot.batch7Summary?.newFormsCount).toBe(1);
     expect(snapshot.batch7Summary?.newSlipsCount).toBe(70);
     expect(snapshot.batch7Summary?.newSlipsTotalAmount).toBe(351800);
@@ -4118,6 +4118,27 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(snapshot.batch9Summary?.truncatedBoundaryRowsSkipped).toBe(2);
     expect(snapshot.batch9Summary?.mergedTotalLegacyAccounts).toBe(2601);
     expect(snapshot.batch9Summary?.mergedTotalLegacyLines).toBe(16393);
+    expect(snapshot.batch10Summary?.cashDtlParsedTotal).toBe(10053);
+    expect(snapshot.batch10Summary?.cashDtlNewLineCount).toBe(4680);
+    expect(snapshot.batch10Summary?.cashDtlGapLines909To6282).toBe(4675);
+    expect(snapshot.batch10Summary?.cashDtlRecoveredPriorLines).toBe(5);
+    expect(snapshot.batch10Summary?.cashDtlMatchedExisting).toBe(5372);
+    expect(snapshot.batch10Summary?.cashDtlSkippedNullSrno).toBe(1);
+    expect(snapshot.batch10Summary?.cashDtlUnmatchedExisting).toBe(0);
+    expect(snapshot.batch10Summary?.mergedTotalCashDtlLines).toBe(10052);
+    expect(snapshot.batch10Summary?.cashDtlTotalQty).toBe(5107);
+    expect(snapshot.batch10Summary?.cashDtlTotalSaleValue).toBe(77143166);
+    expect(snapshot.batch10Summary?.duplicateTablesSkipped.alChangesNewRows).toBe(0);
+    expect(snapshot.batch10Summary?.duplicateTablesSkipped.cashMstNewRows).toBe(0);
+    expect(snapshot.batch10Summary?.redactedSecurityRecords.muserDeleteRowsRedacted).toBe(9);
+    expect(snapshot.batch10Summary?.redactedSecurityRecords.appParametersRowsRedacted).toBe(8);
+    expect(snapshot.batch10Summary?.redactedSecurityRecords.sensitivePatternsDetected).toBe(0);
+    // Seam fix recovery for SRNO 8685 & completed 2nd line on SRNO 4240
+    expect(snapshot.cashDetailLines?.some(l => l.srno === '8685' && l.itcode === '1288' && l.saleRate === 90000)).toBe(true);
+    expect(snapshot.cashDetailLines?.some(l => l.srno === '8685' && l.itcode === '1288' && l.saleRate === 0)).toBe(false);
+    const srno4240 = snapshot.cashDetailLines?.filter(l => l.srno === '4240') || [];
+    expect(srno4240.some(l => l.itcode === '547')).toBe(true);
+    expect(srno4240.some(l => l.itcode === '1057' && l.saleRate === 130000)).toBe(true);
     const b5Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch5Dataset.ts'), 'utf8');
     expect(b5Src).not.toContain('<PSD>');
     expect(b5Src).not.toContain('ACCT/ORACLE1@XE');
@@ -4138,6 +4159,13 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(b9Src).not.toContain('<PSD>');
     expect(b9Src).not.toContain('ACCT/ORACLE1@XE');
     expect(b9Src).not.toContain('158.220.84.99');
+    const b10Src = readFileSync(resolve(process.cwd(), 'src/services/dwrBatch10Dataset.ts'), 'utf8');
+    expect(b10Src).not.toContain('<PSD>');
+    expect(b10Src).not.toContain('<PWD>');
+    expect(b10Src).not.toContain('ORACLE1');
+    expect(b10Src).not.toContain('158.220.84.99');
+    expect(b10Src).not.toContain('ACCT/');
+    expect(b10Src).not.toContain('MUSER DELETE');
     // 53 TRAIL_BAL_DUMMY dealers + 7 brand-new REC_DTL dealers (28 already existed) = 60 unique SUP-DWR-* suppliers
     expect(getSuppliers().filter(s => s.id.startsWith('SUP-DWR-'))).toHaveLength(60);
     // Verify SRNO 1468 boundary splice & no itcode 538/938 collision
@@ -4384,7 +4412,7 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(cashInvRows).toHaveLength(8864);
     const legacyDebitRows = XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_DEBIT_Accounts']) as Array<Record<string, any>>;
     expect(legacyDebitRows).toHaveLength(2602); // 2,601 unique accounts (166 B4 + 673 B8 + 1,762 B9) + 1 G-269 loop summary
-    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_CASH_DTL_Items'])).toHaveLength(5372);
+    expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_CASH_DTL_Items'])).toHaveLength(10052);
     expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_FORM_Batch5'])).toHaveLength(41);
     expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_SLIP_DTL_Batch5'])).toHaveLength(285);
     expect(XLSX.utils.sheet_to_json(dwrWb.Sheets['DWR_PUR_MST_Headers'])).toHaveLength(671);
@@ -4505,6 +4533,13 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
     expect(byAj733.legacyDebitAccounts.some(a => a.acno === 'AJ-733' && a.totalMonths === 6 && a.unpaidCount === 1)).toBe(true);
     const byK219Br2 = searchDwrClientRecords(baseSnap, 'K-219 br2');
     expect(byK219Br2.legacyDebitAccounts.some(a => a.acno === 'K-219' && a.brCode === 2 && a.totalMonths === 20)).toBe(true);
+    // Search Batch 10 records: gap CASH_DTL lines (SRNO 909..6282) + seam-patched SRNO 8685
+    const byB10Eng = searchDwrClientRecords(baseSnap, '2527981');
+    expect(byB10Eng.cashDetailLines.some(c => c.srno === '6175' && c.chNo === '3528695' && c.saleRate === 122500)).toBe(true);
+    const byB10Srno4240 = searchDwrClientRecords(baseSnap, '4240');
+    expect(byB10Srno4240.cashDetailLines.some(c => c.srno === '4240' && c.itcode === '1057' && c.saleRate === 130000)).toBe(true);
+    const bySeam8685 = searchDwrClientRecords(baseSnap, '8685');
+    expect(bySeam8685.cashDetailLines.some(c => c.srno === '8685' && c.itcode === '1288' && c.saleRate === 90000)).toBe(true);
 
     // Re-ingesting a future additive dump with SLIP_DTL UPDATE/DELETE + CASH_MST/CASH_DTL
     const futureBatch = `
