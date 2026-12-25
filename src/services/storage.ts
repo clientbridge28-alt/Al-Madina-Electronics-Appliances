@@ -106,6 +106,70 @@ import {
   PROVIDED_DWR_BATCH9_SUMMARY,
   PROVIDED_DWR_BATCH10_CASH_DTL_LINES,
   PROVIDED_DWR_BATCH10_SUMMARY,
+  PROVIDED_DWR_BATCH11_CASH_INVOICES,
+  PROVIDED_DWR_BATCH11_CASH_OLD_ITEMS,
+  PROVIDED_DWR_BATCH11_CHEQUES,
+  PROVIDED_DWR_BATCH11_CHQ_INSTALLMENTS,
+  PROVIDED_DWR_BATCH11_COMPANY_INFO,
+  PROVIDED_DWR_BATCH11_DEALERS,
+  PROVIDED_DWR_BATCH11_DEALERS_OLD,
+  PROVIDED_DWR_BATCH11_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH11_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH11_SUMMARY,
+  PROVIDED_DWR_BATCH12_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH12_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH12_SUMMARY,
+  PROVIDED_DWR_BATCH13_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH13_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH13_SUMMARY,
+  PROVIDED_DWR_BATCH14_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH14_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH14_SUMMARY,
+  PROVIDED_DWR_BATCH15_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH15_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH15_SUMMARY,
+  PROVIDED_DWR_BATCH16_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH16_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH16_SUMMARY,
+  PROVIDED_DWR_BATCH17_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH17_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH17_SUMMARY,
+  PROVIDED_DWR_BATCH18_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH18_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH18_SUMMARY,
+  PROVIDED_DWR_BATCH19_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH19_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH19_SUMMARY,
+  PROVIDED_DWR_BATCH20_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH20_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH20_SUMMARY,
+  PROVIDED_DWR_BATCH21_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH21_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH21_SUMMARY,
+  PROVIDED_DWR_BATCH22_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH22_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH22_SUMMARY,
+  PROVIDED_DWR_BATCH23_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH23_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH23_SUMMARY,
+  PROVIDED_DWR_BATCH24_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH24_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH24_SUMMARY,
+  PROVIDED_DWR_BATCH25_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH25_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH25_SUMMARY,
+  PROVIDED_DWR_BATCH26_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH26_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH26_SUMMARY,
+  PROVIDED_DWR_BATCH27_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH27_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH27_SUMMARY,
+  PROVIDED_DWR_BATCH28_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH28_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH28_SUMMARY,
+  PROVIDED_DWR_BATCH29_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH29_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH29_SUMMARY,
   fetchOracleMigrationFromServer,
   idbLoadOracleMigrationSnapshot,
   idbSaveOracleMigrationSnapshot,
@@ -114,6 +178,7 @@ import {
   type OracleMigrationSnapshot,
   type ParsedOracleDump,
 } from './oracleDumpMigration';
+import { fetchDwrVaultBootstrap } from './dwrFullDumpSummary';
 
 const LEGACY_DEMO_DB_KEY = 'electro_erp_demo_db_v2';
 const LEGACY_DEMO_MODE_KEY = 'electro_erp_demo_mode_v1';
@@ -5279,17 +5344,40 @@ export function ingestOracleDumpMigration(
   const dealerReceipts = isFullDwrDataset ? PROVIDED_DWR_DEALER_RECEIPTS : [];
   const purchaseRecords = isFullDwrDataset ? PROVIDED_DWR_PURCHASE_RECORDS : [];
   const dwrTargets = isFullDwrDataset ? PROVIDED_DWR_TARGETS : [];
-  const cheques = isFullDwrDataset ? PROVIDED_DWR_CHEQUES : [];
+  const cheques = isFullDwrDataset ? [...PROVIDED_DWR_CHEQUES, ...PROVIDED_DWR_BATCH11_CHEQUES] : [];
   const saleReturns = isFullDwrDataset ? PROVIDED_DWR_SALE_RETURNS : [];
   const recDealerNames = isFullDwrDataset ? PROVIDED_DWR_REC_DEALER_NAMES : [];
   const cashInvoices = isFullDwrDataset
-    ? [...PROVIDED_DWR_BATCH6_CASH_INVOICES, ...PROVIDED_DWR_CASH_INVOICES]
+    ? [
+        ...PROVIDED_DWR_BATCH6_CASH_INVOICES,
+        ...PROVIDED_DWR_CASH_INVOICES,
+        ...PROVIDED_DWR_BATCH11_CASH_INVOICES,
+      ]
     : [];
   const legacyDebitLines = isFullDwrDataset
     ? [
         ...PROVIDED_DWR_LEGACY_DEBIT_LINES,
         ...PROVIDED_DWR_BATCH8_LEGACY_DEBIT_LINES,
         ...PROVIDED_DWR_BATCH9_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH11_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH12_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH13_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH14_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH15_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH16_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH17_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH18_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH19_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH20_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH21_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH22_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH23_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH24_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH25_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH26_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH27_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH28_LEGACY_DEBIT_LINES,
+        ...PROVIDED_DWR_BATCH29_LEGACY_DEBIT_LINES,
       ]
     : [];
   const legacyDebitAccounts = isFullDwrDataset
@@ -5299,6 +5387,25 @@ export function ingestOracleDumpMigration(
           ...PROVIDED_DWR_LEGACY_DEBIT_ACCOUNTS,
           ...PROVIDED_DWR_BATCH8_LEGACY_DEBIT_ACCOUNTS,
           ...PROVIDED_DWR_BATCH9_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH11_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH12_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH13_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH14_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH15_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH16_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH17_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH18_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH19_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH20_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH21_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH22_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH23_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH24_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH25_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH26_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH27_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH28_LEGACY_DEBIT_ACCOUNTS,
+          ...PROVIDED_DWR_BATCH29_LEGACY_DEBIT_ACCOUNTS,
         ];
         for (const a of combined) {
           const existing = acctMap.get(a.acno);
@@ -5357,6 +5464,11 @@ export function ingestOracleDumpMigration(
   const batch5PurDtl = isFullDwrDataset ? PROVIDED_DWR_BATCH5_PUR_DTL : [];
   const branches = isFullDwrDataset ? PROVIDED_DWR_BRANCHES : [];
   const appForms = isFullDwrDataset ? PROVIDED_DWR_APP_FORMS : [];
+  const cashOldItems = isFullDwrDataset ? PROVIDED_DWR_BATCH11_CASH_OLD_ITEMS : [];
+  const chqInstallments = isFullDwrDataset ? PROVIDED_DWR_BATCH11_CHQ_INSTALLMENTS : [];
+  const dealersMaster = isFullDwrDataset ? PROVIDED_DWR_BATCH11_DEALERS : [];
+  const dealersOld = isFullDwrDataset ? PROVIDED_DWR_BATCH11_DEALERS_OLD : [];
+  const companyInfo = isFullDwrDataset ? PROVIDED_DWR_BATCH11_COMPANY_INFO : undefined;
 
   for (const party of trialBalanceParties) {
     if (party.accountType !== 'DEALER') continue;
@@ -5421,6 +5533,113 @@ export function ingestOracleDumpMigration(
     }
   }
 
+  for (const dealer of dealersMaster) {
+    if (dealer.headName.trim().toUpperCase() === 'CASH BOOK') continue;
+    const cleanName = dealer.name.trim();
+    if (!cleanName) continue;
+    const slug = cleanName.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase().slice(0, 48);
+    const supId = sanitizeDocId(`SUP-DWR-${slug}`);
+    const exists = db.suppliers.some(
+      s => s.id === supId || s.companyName.trim().toUpperCase() === cleanName.toUpperCase()
+    );
+    if (!exists) {
+      const phoneStr = [dealer.cell1, dealer.cell2].filter(Boolean).join(' / ') || 'N/A';
+      const newSup: Supplier & { orgId?: string; createdByUid?: string } = {
+        id: supId,
+        orgId: ORG_ID,
+        createdByUid: uid,
+        companyName: cleanName.slice(0, 180),
+        contactPerson: (dealer.contactPerson || cleanName).slice(0, 120),
+        phone: phoneStr.slice(0, 60),
+        address: (dealer.address || dealer.area || 'Karachi (DWR DEALERS Master)').slice(0, 200),
+        city: 'Karachi',
+        openingBalance: 0,
+        currentBalance: 0,
+        paymentTerms: `DWR Dealer #${dealer.idAc}${dealer.headName ? ` (${dealer.headName})` : ''}`.slice(0, 120),
+        createdAt: baseAuditTs.slice(0, 10),
+      };
+      db.suppliers.push(newSup);
+      batchOps.push({ collection: 'suppliers', id: newSup.id, data: newSup });
+    }
+  }
+
+  const hasDec24Batch29Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 9334 &&
+    legacyDebitLines.length >= 193830;
+  const hasDec24Batch28Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 8864 &&
+    legacyDebitLines.length >= 178060;
+  const hasDec24Batch27Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 8693 &&
+    legacyDebitLines.length >= 175816;
+  const hasDec24Batch26Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 8210 &&
+    legacyDebitLines.length >= 169565;
+  const hasDec24Batch25Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 8210 &&
+    legacyDebitLines.length >= 156414;
+  const hasDec24Batch24Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 8200 &&
+    legacyDebitLines.length >= 132737;
+  const hasDec24Batch23Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 8200 &&
+    legacyDebitLines.length >= 122058;
+  const hasDec24Batch22Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 8200 &&
+    legacyDebitLines.length >= 111050;
+  const hasDec24Batch21Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 7854 &&
+    legacyDebitLines.length >= 103166;
+  const hasDec24Batch20Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 7854 &&
+    legacyDebitLines.length >= 97576;
+  const hasDec22Batch19Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 7599 &&
+    legacyDebitLines.length >= 92988;
+  const hasDec22Batch18Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 7156 &&
+    legacyDebitLines.length >= 87479;
+  const hasDec22Batch17Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 6687 &&
+    legacyDebitLines.length >= 78684;
+  const hasDec22Batch16Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 6129 &&
+    legacyDebitLines.length >= 71260;
+  const hasDec22Batch15Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 5534 &&
+    legacyDebitLines.length >= 61424;
+  const hasDec22Batch14Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 4940 &&
+    legacyDebitLines.length >= 53901;
+  const hasDec22Batch13Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 4453 &&
+    legacyDebitLines.length >= 44771;
+  const hasDec22Batch12Data =
+    isFullDwrDataset &&
+    legacyDebitAccounts.length >= 3878 &&
+    legacyDebitLines.length >= 34747;
+  const hasDec22Batch11Data =
+    isFullDwrDataset &&
+    cashInvoices.length >= 9410 &&
+    legacyDebitAccounts.length >= 3087 &&
+    legacyDebitLines.length >= 24497;
   const hasDec21Batch10Data =
     isFullDwrDataset && cashDetailLines.length >= 10052;
   const hasDec21Batch9Data =
@@ -5448,7 +5667,45 @@ export function ingestOracleDumpMigration(
 
   const snapshot: OracleMigrationSnapshot = {
     version: 1,
-    datasetVersion: hasDec21Batch10Data
+    datasetVersion: hasDec24Batch29Data
+      ? 31
+      : hasDec24Batch28Data
+      ? 30
+      : hasDec24Batch27Data
+      ? 29
+      : hasDec24Batch26Data
+      ? 28
+      : hasDec24Batch25Data
+      ? 27
+      : hasDec24Batch24Data
+      ? 26
+      : hasDec24Batch23Data
+      ? 25
+      : hasDec24Batch22Data
+      ? 24
+      : hasDec24Batch21Data
+      ? 23
+      : hasDec24Batch20Data
+      ? 22
+      : hasDec22Batch19Data
+      ? 21
+      : hasDec22Batch18Data
+      ? 20
+      : hasDec22Batch17Data
+      ? 19
+      : hasDec22Batch16Data
+      ? 18
+      : hasDec22Batch15Data
+      ? 17
+      : hasDec22Batch14Data
+      ? 16
+      : hasDec22Batch13Data
+      ? 15
+      : hasDec22Batch12Data
+      ? 14
+      : hasDec22Batch11Data
+      ? 13
+      : hasDec21Batch10Data
       ? 12
       : hasDec21Batch9Data
       ? 11
@@ -5516,6 +5773,10 @@ export function ingestOracleDumpMigration(
       batch5PurDtl: batch5PurDtl.length,
       branches: branches.length,
       appForms: appForms.length,
+      cashOldItems: cashOldItems.length,
+      chqInstallments: chqInstallments.length,
+      dealerDirectory: dealersMaster.length,
+      dealersOld: dealersOld.length,
     },
     activities: parsed.activities,
     alChanges: parsed.alChanges,
@@ -5537,6 +5798,11 @@ export function ingestOracleDumpMigration(
     batch5PurDtl,
     branches,
     appForms,
+    cashOldItems,
+    chqInstallments,
+    dealersMaster,
+    dealersOld,
+    ...(companyInfo ? { companyInfo } : {}),
     ...(isFullDwrDataset ? { batch4Summary: PROVIDED_DWR_BATCH4_SUMMARY } : {}),
     ...(isFullDwrDataset ? { extendedSummary: PROVIDED_DWR_EXTENDED_SUMMARY } : {}),
     ...(isFullDwrDataset ? { batch5Summary: PROVIDED_DWR_BATCH5_SUMMARY } : {}),
@@ -5545,6 +5811,25 @@ export function ingestOracleDumpMigration(
     ...(isFullDwrDataset ? { batch8Summary: PROVIDED_DWR_BATCH8_SUMMARY } : {}),
     ...(isFullDwrDataset ? { batch9Summary: PROVIDED_DWR_BATCH9_SUMMARY } : {}),
     ...(isFullDwrDataset ? { batch10Summary: PROVIDED_DWR_BATCH10_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch11Summary: PROVIDED_DWR_BATCH11_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch12Summary: PROVIDED_DWR_BATCH12_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch13Summary: PROVIDED_DWR_BATCH13_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch14Summary: PROVIDED_DWR_BATCH14_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch15Summary: PROVIDED_DWR_BATCH15_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch16Summary: PROVIDED_DWR_BATCH16_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch17Summary: PROVIDED_DWR_BATCH17_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch18Summary: PROVIDED_DWR_BATCH18_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch19Summary: PROVIDED_DWR_BATCH19_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch20Summary: PROVIDED_DWR_BATCH20_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch21Summary: PROVIDED_DWR_BATCH21_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch22Summary: PROVIDED_DWR_BATCH22_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch23Summary: PROVIDED_DWR_BATCH23_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch24Summary: PROVIDED_DWR_BATCH24_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch25Summary: PROVIDED_DWR_BATCH25_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch26Summary: PROVIDED_DWR_BATCH26_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch27Summary: PROVIDED_DWR_BATCH27_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch28Summary: PROVIDED_DWR_BATCH28_SUMMARY } : {}),
+    ...(isFullDwrDataset ? { batch29Summary: PROVIDED_DWR_BATCH29_SUMMARY } : {}),
   };
 
   oracleMigrationSnapshot = snapshot;
@@ -5578,25 +5863,31 @@ export async function hydrateOracleMigrationFromStorage(): Promise<OracleMigrati
       fetchOracleMigrationFromServer().catch(() => null),
     ]);
 
-    const chosen = serverSnap || idbSnap;
+    const chosen =
+      idbSnap && (idbSnap.datasetVersion || 0) >= (serverSnap?.datasetVersion || 0)
+        ? idbSnap
+        : serverSnap || idbSnap;
     const needsDec20Upgrade =
       !chosen ||
-      (chosen.datasetVersion || 1) < 12 ||
+      (chosen.datasetVersion || 1) < 31 ||
       !chosen.auditTables?.length ||
       !chosen.alChanges?.rawChangeCount ||
       !chosen.trialBalanceParties?.length ||
       !chosen.dealerReceipts?.length ||
       !chosen.stockItems?.length ||
-      (chosen.cashInvoices?.length || 0) < 8864 ||
-      (chosen.legacyDebitAccounts?.length || 0) < 2601 ||
-      (chosen.legacyDebitLines?.length || 0) < 16393 ||
+      (chosen.cashInvoices?.length || 0) < 9410 ||
+      (chosen.legacyDebitAccounts?.length || 0) < 9334 ||
+      (chosen.legacyDebitLines?.length || 0) < 193830 ||
       (chosen.cashDetailLines?.length || 0) < 10052 ||
+      (chosen.cheques?.length || 0) < 12 ||
+      (chosen.cashOldItems?.length || 0) < 61 ||
+      (chosen.dealersMaster?.length || 0) < 91 ||
       (chosen.batch5Forms?.length || 0) < 41 ||
       (chosen.batch5Slips?.length || 0) < 285 ||
       (chosen.batch5Debits?.length || 0) < 235;
 
     if (needsDec20Upgrade) {
-      // Auto-ingest the complete DWR backup dump (Batch 10: +4,680 CASH_DTL lines, SRNO 909..6282 gap completed, total 10,052)
+      // Auto-ingest the complete DWR backup dump (Batch 20: +4,588 DEBIT lines / 255 new + 389 spanning accounts)
       return ingestOracleDumpMigration(PROVIDED_DWR_COMPLETE_DUMP, {
         sourceName: 'wr_backup_final_02122026.dmp',
         persistRemote: true,
@@ -7166,6 +7457,291 @@ export async function syncPendingDwrDataToCloud(): Promise<{
     count: ops.length,
     message: `Synced ${ops.length} DWR records to Cloud Firestore successfully.`,
   };
+}
+
+let dwrVaultHydrationPromise: Promise<boolean> | null = null;
+let dwrVaultHydrated = false;
+
+/**
+ * Idempotently hydrates real extracted records from the full Oracle DWR dump
+ * (server-side .erp-data/dwr-full-dump.json) into live ERP modules without
+ * disturbing double-entry accounting balances (ACC-101..ACC-506).
+ */
+export async function hydrateDwrVaultIntoErpDatabase(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (dwrVaultHydrated) return true;
+  if (dwrVaultHydrationPromise) return dwrVaultHydrationPromise;
+
+  dwrVaultHydrationPromise = (async () => {
+    const payload = await fetchDwrVaultBootstrap();
+    if (!payload) return false;
+
+    const db = getDatabase();
+    let changed = false;
+
+    // 1. Warehouses / Godowns (GODOWN + Branch 2)
+    const existingWhIds = new Set(db.warehouses.map(w => w.id));
+    for (const g of payload.godowns || []) {
+      const whId = sanitizeDocId(`WH-DWR-${g.srno}-${g.brCode}`);
+      if (!existingWhIds.has(whId)) {
+        db.warehouses.push({
+          id: whId,
+          name: `${g.name} (Branch ${g.brCode})`,
+          code: `GDN-${g.srno}-B${g.brCode}`,
+          city: 'Karachi',
+          address: `WR Electronics Branch ${g.brCode}`,
+          isDefault: g.brCode === 1,
+          active: true,
+        });
+        existingWhIds.add(whId);
+        changed = true;
+      }
+    }
+    if (!existingWhIds.has('WH-DWR-2-2')) {
+      db.warehouses.push({
+        id: 'WH-DWR-2-2',
+        name: 'WR Electronics Branch 2',
+        code: 'BR-2',
+        city: 'Karachi',
+        address: 'WR Electronics Branch 2 Showroom',
+        isDefault: false,
+        active: true,
+      });
+      changed = true;
+    }
+
+    // 2. Staff Operators (MUSER — password columns strictly excluded)
+    const existingEmpIds = new Set(db.employees.map(e => e.id));
+    const existingEmpNames = new Set(db.employees.map(e => e.name.trim().toUpperCase()));
+    for (const op of payload.operators || []) {
+      const empId = sanitizeDocId(`EMP-DWR-${op.ucode}`);
+      const upperName = op.uname.trim().toUpperCase();
+      if (!existingEmpIds.has(empId) && !existingEmpNames.has(upperName)) {
+        db.employees.push({
+          id: empId,
+          name: op.uname,
+          phone: '0300-0000000',
+          cnic: '',
+          designation: op.category && op.category !== 'Operator' ? op.category : `Showroom Operator (${op.brName})`,
+          department: op.brName || `Branch ${op.brCode}`,
+          joiningDate: '2026-01-01',
+          salary: 0,
+          status: 'Active',
+          shift: 'Full Day',
+          directoryType: 'Employee',
+          notes: `Imported from DWR MUSER (UCODE: ${op.ucode}, Branch: ${op.brCode})`,
+        });
+        existingEmpIds.add(empId);
+        existingEmpNames.add(upperName);
+        changed = true;
+      }
+    }
+
+    // 3. Full Master Product Catalog (all 1,816 ITEM records)
+    const existingProdIds = new Set(db.products.map(p => p.id));
+    const existingProdSkus = new Set(db.products.map(p => String(p.sku || '').toUpperCase()));
+    for (const it of payload.items || []) {
+      const prodId = sanitizeDocId(`PROD-DWR-${it.itcode}`);
+      const sku = `DWR-${it.itemCode || it.itcode}`;
+      if (existingProdIds.has(prodId) || existingProdSkus.has(sku.toUpperCase())) continue;
+      const isVehicle = /MOTORCYCLE|BIKE|AUTO|SCOOT/i.test(it.category);
+      const retailPrice = it.saleRate > 0 ? it.saleRate : 0;
+      db.products.push({
+        id: prodId,
+        name: it.name,
+        category: it.category || 'General',
+        brand: it.brand || 'General',
+        modelNumber: String(it.itemCode || it.itcode),
+        sku,
+        barcode: String(it.itcode),
+        unit: 'Unit',
+        purchasePrice: 0,
+        retailPrice,
+        minSalePrice: retailPrice,
+        stockQuantity: 0,
+        minStockLevel: 0,
+        openingStock: it.stockInQty || 0,
+        warrantyMonths: 12,
+        hasSerialTracking: isVehicle || /MOBILE|FRIDGE|LED|AC|DEEP/i.test(it.category),
+        warehouseId: it.brCode === 2 ? 'WH-DWR-2-2' : 'WH-DWR-1-1',
+        warehouseName: it.brCode === 2 ? 'WR Electronics Branch 2' : 'SHOP (Branch 1)',
+        description: `Imported from Oracle DWR ITEM master (ITCODE: ${it.itcode}, Cumulative Stock-In: ${it.stockInQty || 0} pcs)`,
+      });
+      existingProdIds.add(prodId);
+      existingProdSkus.add(sku.toUpperCase());
+      changed = true;
+    }
+
+    // 4. Customer directory & recent 2026 Installment contracts (FORM)
+    const existingCustNames = new Set(db.customers.map(c => c.name.trim().toUpperCase()));
+    const existingInstAcno = new Set(db.installments.map(i => i.accountNumber.trim().toUpperCase()));
+    for (const f of payload.recentForms || []) {
+      const acno = String(f.ACNO || '').trim();
+      const cname = String(f.CNAME || '').trim();
+      if (!acno || !cname) continue;
+      const upperAcno = acno.toUpperCase();
+      const phone = String(f.CMOBILE || '0300-0000000').trim();
+      const cnic = String(f.CNEWNIC || '').trim();
+      const addr = String(f.CRESADD || '').trim();
+      const custId = sanitizeDocId(`CUST-DWR-FORM-${acno}`);
+      if (!existingCustNames.has(cname.toUpperCase())) {
+        db.customers.push({
+          id: custId,
+          name: cname,
+          fatherName: f.CFNAME ? String(f.CFNAME) : undefined,
+          phone,
+          cnic,
+          address: addr,
+          city: 'Karachi',
+          locationSector: f.SECTOR ? String(f.SECTOR) : undefined,
+          openingBalance: 0,
+          currentBalance: 0,
+          creditLimit: 0,
+          customerType: 'Installment',
+          createdAt: String(f.DATE1 || '2026-01-01'),
+          notes: `DWR FORM A/C #${acno}`,
+        });
+        existingCustNames.add(cname.toUpperCase());
+        changed = true;
+      }
+
+      if (!existingInstAcno.has(upperAcno)) {
+        const total = Math.max(0, Number(f.TOTAL || 0));
+        const advance = Math.max(0, Number(f.ADVANCE || 0));
+        const financed = Math.max(0, total - advance);
+        const rawMonths = Number(f.NO_OF_MONTH || 12);
+        const durationMonths = rawMonths >= 1 && rawMonths <= 60 ? Math.round(rawMonths) : 12;
+        const monthly = Number(f.MONTHLY || 0) > 0 ? Math.round(Number(f.MONTHLY)) : Math.round(financed / Math.max(1, durationMonths));
+        const bal = Number(f.BALANCE || 0) > 0 ? Number(f.BALANCE) : financed;
+        const startDate = String(f.DATE1 || '2026-01-01').slice(0, 10);
+        const firstDueDate = String(f.DUEDATE || startDate).slice(0, 10);
+        const itemLabel = String(f.MIX_ITEM || f.CREMARKS || f.CATNAME || f.TYPE_FORM || 'Electronics Item').trim();
+        const instId = sanitizeDocId(`INST-DWR-F-${acno}`);
+        db.installments.push({
+          id: instId,
+          accountNumber: acno,
+          customerId: custId,
+          customerName: cname,
+          customerFatherName: f.CFNAME ? String(f.CFNAME) : undefined,
+          customerPhone: phone,
+          customerCnic: cnic,
+          customerAddress: addr,
+          productId: f.ITCODE ? sanitizeDocId(`PROD-DWR-${f.ITCODE}`) : 'PROD-DWR-MIX',
+          productName: itemLabel,
+          productModel: String(f.MODEL || f.BRAND || ''),
+          engineNumber: f.ENGNO ? String(f.ENGNO) : undefined,
+          chassisNumber: f.CHNO ? String(f.CHNO) : undefined,
+          registrationNumber: f.REGNO ? String(f.REGNO) : undefined,
+          salesInvoiceNo: f.BILLNO ? String(f.BILLNO) : acno,
+          cashPrice: total,
+          installmentPrice: total,
+          downPayment: advance,
+          financedAmount: financed,
+          markupPercentage: 0,
+          markupAmount: 0,
+          totalFinancedPayable: financed,
+          totalPayableWithDown: total,
+          durationMonths,
+          monthlyInstallment: monthly,
+          startDate,
+          firstDueDate,
+          guarantor1Name: f.G1NAME ? String(f.G1NAME) : undefined,
+          guarantor1FatherName: f.G1FNAME ? String(f.G1FNAME) : undefined,
+          guarantor1Phone: f.G1PHRES ? String(f.G1PHRES) : undefined,
+          guarantor1Cnic: f.G1NIC ? String(f.G1NIC) : undefined,
+          guarantor1Address: f.G1RESADD ? String(f.G1RESADD) : undefined,
+          guarantor2Name: f.G2NAME ? String(f.G2NAME) : undefined,
+          guarantor2Phone: f.G2PHRES ? String(f.G2PHRES) : undefined,
+          guarantor2Cnic: f.G2NIC ? String(f.G2NIC) : undefined,
+          locationSector: f.SECTOR ? String(f.SECTOR) : undefined,
+          referenceName: f.REF_NAME ? String(f.REF_NAME) : undefined,
+          recoveryOfficerId: 'EMP-DWR-1',
+          recoveryOfficerName: String(f.USER_NAME || 'ADMIN-1'),
+          totalReceived: Math.max(0, financed - bal),
+          remainingBalance: Math.max(0, bal),
+          status: bal <= 0 ? 'Completed' : 'Active',
+          schedule: [],
+          notes: f.COMMITMENT ? String(f.COMMITMENT) : `Imported from DWR FORM (Branch ${f.BR_CODE || 1})`,
+          updatedAt: String(f.CURR_DT || startDate),
+        });
+        existingInstAcno.add(upperAcno);
+        changed = true;
+      }
+    }
+
+    // 5. All 66 Installment Commitments (INST_CMT)
+    const existingComIds = new Set(db.installmentCommitments.map(c => c.id));
+    for (const cm of payload.commitments || []) {
+      const cid = sanitizeDocId(`COM-DWR-CMT-${cm.srno}-${cm.acno}`);
+      if (existingComIds.has(cid)) continue;
+      db.installmentCommitments.push({
+        id: cid,
+        installmentAccountId: sanitizeDocId(`INST-DWR-F-${cm.acno}`),
+        accountNumber: cm.acno,
+        customerId: sanitizeDocId(`CUST-DWR-FORM-${cm.acno}`),
+        customerName: cm.name || `A/C ${cm.acno}`,
+        customerPhone: '',
+        commitmentDate: cm.cdate || cm.vdate || '2026-01-01',
+        promisedAmount: 0,
+        status: 'Pending',
+        officerName: cm.userName || 'ADMIN-1',
+        remarks: cm.remarks,
+        createdAt: cm.vdate || '2026-01-01',
+      });
+      existingComIds.add(cid);
+      changed = true;
+    }
+
+    // 6. Recent 60 Purchase Consignments (PUR_DTL grouped by SRNO)
+    const existingPurIds = new Set(db.purchases.map(p => p.id));
+    for (const pv of payload.recentPurchases || []) {
+      const pid = sanitizeDocId(`PUR-DWR-${pv.srno}`);
+      if (existingPurIds.has(pid)) continue;
+      db.purchases.push({
+        id: pid,
+        invoiceNumber: `DWR-PUR-${pv.srno}`,
+        supplierId: 'SUP-DWR-VAULT',
+        supplierName: `DWR Consignment (${pv.godown})`,
+        date: '2026-11-30',
+        items: pv.items.map(it => ({
+          productId: sanitizeDocId(`PROD-DWR-${it.itcode}`),
+          productName: it.itname,
+          brand: it.brand,
+          modelNumber: String(it.itcode),
+          quantity: it.qty,
+          purchasePrice: it.saleRate,
+          total: it.saleRate * it.qty,
+          serialNumbers: [it.serialNo, it.engNo].filter((x): x is string => Boolean(x)),
+          unitDetails: (it.engNo || it.chNo || it.serialNo)
+            ? [{ serialNumber: it.serialNo, engineNumber: it.engNo, chassisNumber: it.chNo }]
+            : undefined,
+        })),
+        subTotal: pv.totalValue,
+        discount: 0,
+        tax: 0,
+        freightCharges: 0,
+        grandTotal: pv.totalValue,
+        paidAmount: pv.totalValue,
+        remainingBalance: 0,
+        paymentMethod: 'Credit',
+        status: 'Received',
+        notes: `Imported from DWR PUR_DTL Voucher #${pv.srno} (${pv.items.length} line item(s))`,
+        createdBy: 'DWR Import',
+      });
+      existingPurIds.add(pid);
+      changed = true;
+    }
+
+    dwrVaultHydrated = true;
+    if (changed) {
+      saveDatabase(db);
+    }
+    return true;
+  })().finally(() => {
+    dwrVaultHydrationPromise = null;
+  });
+
+  return dwrVaultHydrationPromise;
 }
 
 

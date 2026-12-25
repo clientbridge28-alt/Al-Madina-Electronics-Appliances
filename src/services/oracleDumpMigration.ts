@@ -73,6 +73,113 @@ import {
   PROVIDED_DWR_BATCH10_CASH_DTL_LINES,
   PROVIDED_DWR_BATCH10_SUMMARY,
 } from './dwrBatch10Dataset';
+import {
+  PROVIDED_DWR_BATCH11_CASH_INVOICES,
+  PROVIDED_DWR_BATCH11_CASH_OLD_ITEMS,
+  PROVIDED_DWR_BATCH11_CHEQUES,
+  PROVIDED_DWR_BATCH11_CHQ_INSTALLMENTS,
+  PROVIDED_DWR_BATCH11_COMPANY_INFO,
+  PROVIDED_DWR_BATCH11_DEALERS,
+  PROVIDED_DWR_BATCH11_DEALERS_OLD,
+  PROVIDED_DWR_BATCH11_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH11_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH11_SUMMARY,
+  type OracleDwrCashOldItemRecord,
+  type OracleDwrChqInstallmentRecord,
+  type OracleDwrDealerMasterRecord,
+  type OracleDwrDealerOldRecord,
+  type OracleDwrCompanyInfo,
+} from './dwrBatch11Dataset';
+import {
+  PROVIDED_DWR_BATCH12_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH12_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH12_SUMMARY,
+} from './dwrBatch12Dataset';
+import {
+  PROVIDED_DWR_BATCH13_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH13_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH13_SUMMARY,
+} from './dwrBatch13Dataset';
+import {
+  PROVIDED_DWR_BATCH14_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH14_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH14_SUMMARY,
+} from './dwrBatch14Dataset';
+import {
+  PROVIDED_DWR_BATCH15_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH15_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH15_SUMMARY,
+} from './dwrBatch15Dataset';
+import {
+  PROVIDED_DWR_BATCH16_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH16_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH16_SUMMARY,
+} from './dwrBatch16Dataset';
+import {
+  PROVIDED_DWR_BATCH17_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH17_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH17_SUMMARY,
+} from './dwrBatch17Dataset';
+import {
+  PROVIDED_DWR_BATCH18_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH18_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH18_SUMMARY,
+} from './dwrBatch18Dataset';
+import {
+  PROVIDED_DWR_BATCH19_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH19_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH19_SUMMARY,
+} from './dwrBatch19Dataset';
+import {
+  PROVIDED_DWR_BATCH20_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH20_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH20_SUMMARY,
+} from './dwrBatch20Dataset';
+import {
+  PROVIDED_DWR_BATCH21_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH21_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH21_SUMMARY,
+} from './dwrBatch21Dataset';
+import {
+  PROVIDED_DWR_BATCH22_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH22_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH22_SUMMARY,
+} from './dwrBatch22Dataset';
+import {
+  PROVIDED_DWR_BATCH23_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH23_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH23_SUMMARY,
+} from './dwrBatch23Dataset';
+import {
+  PROVIDED_DWR_BATCH24_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH24_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH24_SUMMARY,
+} from './dwrBatch24Dataset';
+import {
+  PROVIDED_DWR_BATCH25_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH25_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH25_SUMMARY,
+} from './dwrBatch25Dataset';
+import {
+  PROVIDED_DWR_BATCH26_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH26_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH26_SUMMARY,
+} from './dwrBatch26Dataset';
+import {
+  PROVIDED_DWR_BATCH27_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH27_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH27_SUMMARY,
+} from './dwrBatch27Dataset';
+import {
+  PROVIDED_DWR_BATCH28_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH28_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH28_SUMMARY,
+} from './dwrBatch28Dataset';
+import {
+  PROVIDED_DWR_BATCH29_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH29_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH29_SUMMARY,
+} from './dwrBatch29Dataset';
 
 export type OracleDwrTrialBalanceParty = ProvidedDwrTrialBalanceParty;
 export {
@@ -113,6 +220,70 @@ export {
   PROVIDED_DWR_BATCH9_SUMMARY,
   PROVIDED_DWR_BATCH10_CASH_DTL_LINES,
   PROVIDED_DWR_BATCH10_SUMMARY,
+  PROVIDED_DWR_BATCH11_CASH_INVOICES,
+  PROVIDED_DWR_BATCH11_CASH_OLD_ITEMS,
+  PROVIDED_DWR_BATCH11_CHEQUES,
+  PROVIDED_DWR_BATCH11_CHQ_INSTALLMENTS,
+  PROVIDED_DWR_BATCH11_COMPANY_INFO,
+  PROVIDED_DWR_BATCH11_DEALERS,
+  PROVIDED_DWR_BATCH11_DEALERS_OLD,
+  PROVIDED_DWR_BATCH11_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH11_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH11_SUMMARY,
+  PROVIDED_DWR_BATCH12_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH12_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH12_SUMMARY,
+  PROVIDED_DWR_BATCH13_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH13_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH13_SUMMARY,
+  PROVIDED_DWR_BATCH14_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH14_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH14_SUMMARY,
+  PROVIDED_DWR_BATCH15_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH15_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH15_SUMMARY,
+  PROVIDED_DWR_BATCH16_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH16_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH16_SUMMARY,
+  PROVIDED_DWR_BATCH17_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH17_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH17_SUMMARY,
+  PROVIDED_DWR_BATCH18_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH18_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH18_SUMMARY,
+  PROVIDED_DWR_BATCH19_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH19_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH19_SUMMARY,
+  PROVIDED_DWR_BATCH20_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH20_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH20_SUMMARY,
+  PROVIDED_DWR_BATCH21_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH21_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH21_SUMMARY,
+  PROVIDED_DWR_BATCH22_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH22_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH22_SUMMARY,
+  PROVIDED_DWR_BATCH23_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH23_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH23_SUMMARY,
+  PROVIDED_DWR_BATCH24_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH24_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH24_SUMMARY,
+  PROVIDED_DWR_BATCH25_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH25_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH25_SUMMARY,
+  PROVIDED_DWR_BATCH26_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH26_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH26_SUMMARY,
+  PROVIDED_DWR_BATCH27_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH27_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH27_SUMMARY,
+  PROVIDED_DWR_BATCH28_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH28_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH28_SUMMARY,
+  PROVIDED_DWR_BATCH29_LEGACY_DEBIT_ACCOUNTS,
+  PROVIDED_DWR_BATCH29_LEGACY_DEBIT_LINES,
+  PROVIDED_DWR_BATCH29_SUMMARY,
   type OracleDwrStockItem,
   type OracleDwrDealerReceipt,
   type OracleDwrPurchaseRecord,
@@ -131,6 +302,11 @@ export {
   type OracleDwrPurDtlTailLine,
   type OracleDwrBranchRecord,
   type OracleDwrAppFormRecord,
+  type OracleDwrCashOldItemRecord,
+  type OracleDwrChqInstallmentRecord,
+  type OracleDwrDealerMasterRecord,
+  type OracleDwrDealerOldRecord,
+  type OracleDwrCompanyInfo,
 };
 
 export interface OracleSequenceInfo {
@@ -364,6 +540,10 @@ export interface OracleMigrationSnapshot {
     batch5PurDtl?: number;
     branches?: number;
     appForms?: number;
+    cashOldItems?: number;
+    chqInstallments?: number;
+    dealerDirectory?: number;
+    dealersOld?: number;
   };
   activities: OracleActivityRecord[];
   alChanges?: OracleAlChangesCollection;
@@ -387,12 +567,36 @@ export interface OracleMigrationSnapshot {
   batch5PurDtl?: OracleDwrPurDtlTailLine[];
   branches?: OracleDwrBranchRecord[];
   appForms?: OracleDwrAppFormRecord[];
+  cashOldItems?: OracleDwrCashOldItemRecord[];
+  chqInstallments?: OracleDwrChqInstallmentRecord[];
+  dealersMaster?: OracleDwrDealerMasterRecord[];
+  dealersOld?: OracleDwrDealerOldRecord[];
+  companyInfo?: OracleDwrCompanyInfo;
   batch5Summary?: typeof PROVIDED_DWR_BATCH5_SUMMARY;
   batch6Summary?: typeof PROVIDED_DWR_BATCH6_SUMMARY;
   batch7Summary?: typeof PROVIDED_DWR_BATCH7_SUMMARY;
   batch8Summary?: typeof PROVIDED_DWR_BATCH8_SUMMARY;
   batch9Summary?: typeof PROVIDED_DWR_BATCH9_SUMMARY;
   batch10Summary?: typeof PROVIDED_DWR_BATCH10_SUMMARY;
+  batch11Summary?: typeof PROVIDED_DWR_BATCH11_SUMMARY;
+  batch12Summary?: typeof PROVIDED_DWR_BATCH12_SUMMARY;
+  batch13Summary?: typeof PROVIDED_DWR_BATCH13_SUMMARY;
+  batch14Summary?: typeof PROVIDED_DWR_BATCH14_SUMMARY;
+  batch15Summary?: typeof PROVIDED_DWR_BATCH15_SUMMARY;
+  batch16Summary?: typeof PROVIDED_DWR_BATCH16_SUMMARY;
+  batch17Summary?: typeof PROVIDED_DWR_BATCH17_SUMMARY;
+  batch18Summary?: typeof PROVIDED_DWR_BATCH18_SUMMARY;
+  batch19Summary?: typeof PROVIDED_DWR_BATCH19_SUMMARY;
+  batch20Summary?: typeof PROVIDED_DWR_BATCH20_SUMMARY;
+  batch21Summary?: typeof PROVIDED_DWR_BATCH21_SUMMARY;
+  batch22Summary?: typeof PROVIDED_DWR_BATCH22_SUMMARY;
+  batch23Summary?: typeof PROVIDED_DWR_BATCH23_SUMMARY;
+  batch24Summary?: typeof PROVIDED_DWR_BATCH24_SUMMARY;
+  batch25Summary?: typeof PROVIDED_DWR_BATCH25_SUMMARY;
+  batch26Summary?: typeof PROVIDED_DWR_BATCH26_SUMMARY;
+  batch27Summary?: typeof PROVIDED_DWR_BATCH27_SUMMARY;
+  batch28Summary?: typeof PROVIDED_DWR_BATCH28_SUMMARY;
+  batch29Summary?: typeof PROVIDED_DWR_BATCH29_SUMMARY;
 }
 
 export interface LegacyModuleMapping {
@@ -1521,10 +1725,26 @@ export async function idbLoadOracleMigrationSnapshot(): Promise<OracleMigrationS
 export async function postOracleMigrationToServer(snapshot: OracleMigrationSnapshot): Promise<void> {
   if (typeof fetch === 'undefined' || typeof window === 'undefined') return;
   try {
+    // Send only the compact manifest fields persisted by /api/migration/oracle-dmp.
+    // Large bundled DWR arrays remain in memory and IndexedDB so the HTTP payload stays tiny.
+    const serverManifest = {
+      version: snapshot.version,
+      datasetVersion: snapshot.datasetVersion,
+      sourceName: snapshot.sourceName,
+      migratedAt: snapshot.migratedAt,
+      metadata: snapshot.metadata,
+      sequences: snapshot.sequences,
+      auditTables: snapshot.auditTables,
+      operators: snapshot.operators,
+      moduleCatalog: snapshot.moduleCatalog,
+      counts: snapshot.counts,
+      activities: snapshot.activities,
+      alChanges: snapshot.alChanges,
+    };
     await fetch('/api/migration/oracle-dmp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(snapshot),
+      body: JSON.stringify(serverManifest),
     });
   } catch {
     // IndexedDB retains offline migration record
@@ -1560,6 +1780,10 @@ export interface DwrClientInquiryResult {
   batch5Forms: OracleDwrBatch5FormRecord[];
   batch5Slips: OracleDwrBatch5SlipRecord[];
   batch5PurMst: OracleDwrPurMstHeader[];
+  cashOldItems?: OracleDwrCashOldItemRecord[];
+  chqInstallments?: OracleDwrChqInstallmentRecord[];
+  dealersMaster?: OracleDwrDealerMasterRecord[];
+  dealersOld?: OracleDwrDealerOldRecord[];
   totalMatches: number;
 }
 
@@ -1582,6 +1806,10 @@ export function searchDwrClientRecords(
   const batch5FormSource = snapshot?.batch5Forms || [];
   const batch5SlipSource = snapshot?.batch5Slips || [];
   const batch5PurMstSource = snapshot?.batch5PurMst || [];
+  const cashOldItemSource = snapshot?.cashOldItems || [];
+  const chqInstallmentSource = snapshot?.chqInstallments || [];
+  const dealerMasterSource = snapshot?.dealersMaster || [];
+  const dealerOldSource = snapshot?.dealersOld || [];
   if (
     !al &&
     partySource.length === 0 &&
@@ -1594,7 +1822,11 @@ export function searchDwrClientRecords(
     cashDetailSource.length === 0 &&
     batch5FormSource.length === 0 &&
     batch5SlipSource.length === 0 &&
-    batch5PurMstSource.length === 0
+    batch5PurMstSource.length === 0 &&
+    cashOldItemSource.length === 0 &&
+    chqInstallmentSource.length === 0 &&
+    dealerMasterSource.length === 0 &&
+    dealerOldSource.length === 0
   ) {
     return {
       query,
@@ -1613,6 +1845,10 @@ export function searchDwrClientRecords(
       batch5Forms: [],
       batch5Slips: [],
       batch5PurMst: [],
+      cashOldItems: [],
+      chqInstallments: [],
+      dealersMaster: [],
+      dealersOld: [],
       totalMatches: 0,
     };
   }
@@ -1795,6 +2031,11 @@ export function searchDwrClientRecords(
           .join(' ')
       )
     )
+    .sort((a, b) => {
+      const aExact = a.acno.toLowerCase() === q ? 0 : 1;
+      const bExact = b.acno.toLowerCase() === q ? 0 : 1;
+      return aExact - bExact;
+    })
     .slice(0, maxPerGroup);
 
   const anomalousLoops = anomalousLoopSource.filter(l =>
@@ -1872,6 +2113,22 @@ export function searchDwrClientRecords(
     )
     .slice(0, maxPerGroup);
 
+  const cashOldItems = cashOldItemSource
+    .filter(c => matchesAllTokens([c.srno, c.itcode, c.drQty, c.rate, 'old item trade in exchange'].join(' ')))
+    .slice(0, maxPerGroup);
+
+  const chqInstallments = chqInstallmentSource
+    .filter(c => matchesAllTokens([c.srno, c.acno, c.recDate, c.postDate, c.bankName, c.chequeNo, c.amount, c.status].join(' ')))
+    .slice(0, maxPerGroup);
+
+  const dealersMaster = dealerMasterSource
+    .filter(d => matchesAllTokens([d.idAc, d.name, d.area, d.brName, d.cell1, d.cell2, d.contactPerson, d.headName, d.address, d.userName].filter(Boolean).join(' ')))
+    .slice(0, maxPerGroup);
+
+  const dealersOld = dealerOldSource
+    .filter(d => matchesAllTokens([d.idAc, d.name, d.brName, d.headName, d.userName, 'old dealer'].filter(Boolean).join(' ')))
+    .slice(0, maxPerGroup);
+
   return {
     query,
     forms,
@@ -1889,6 +2146,10 @@ export function searchDwrClientRecords(
     batch5Forms,
     batch5Slips,
     batch5PurMst,
+    cashOldItems,
+    chqInstallments,
+    dealersMaster,
+    dealersOld,
     totalMatches:
       forms.length +
       slips.length +
@@ -1904,7 +2165,11 @@ export function searchDwrClientRecords(
       cashDetailLines.length +
       batch5Forms.length +
       batch5Slips.length +
-      batch5PurMst.length,
+      batch5PurMst.length +
+      cashOldItems.length +
+      chqInstallments.length +
+      dealersMaster.length +
+      dealersOld.length,
   };
 }
 

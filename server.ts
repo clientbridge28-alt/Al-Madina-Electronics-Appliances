@@ -2474,6 +2474,385 @@ async function startServer() {
     }
   });
 
+  // ---------------- DWR FULL ORACLE DUMP VAULT (94,547 RECORDS / 17 TABLES) ----------------
+  const dwrVaultFile = path.join(formsDataDir, 'dwr-full-dump.json');
+  const ALLOWED_DWR_TABLES = new Set([
+    'FORM', 'FORM_NEW', 'ITEM', 'PUR_DTL', 'PURCHASE_IN',
+    'PRT_MST', 'PRT_DTL', 'FORM_ITEM', 'INST_DTL', 'INST_CMT',
+    'PAY_MST', 'PAY_DTL', 'MON_REC_DUMMY', 'MUSER', 'GODOWN',
+    'ITEM_BACK', 'ITEM_DUMMY',
+  ]);
+
+  interface CachedDwrVault {
+    mtimeMs: number;
+    summary: any;
+    tables: Record<string, Array<Record<string, any>>>;
+    searchIndex: Record<string, string[]>;
+    facets: Record<string, { years: string[]; branches: string[]; categories: string[] }>;
+    lastRateByItcode: Record<string, number>;
+    stockInByItcode: Record<string, number>;
+  }
+
+  let dwrVaultCache: CachedDwrVault | null = null;
+
+  const getDwrVault = async (): Promise<CachedDwrVault | null> => {
+    try {
+      const stat = await fs.promises.stat(dwrVaultFile);
+      if (dwrVaultCache && dwrVaultCache.mtimeMs === stat.mtimeMs) {
+        return dwrVaultCache;
+      }
+      const rawText = await fs.promises.readFile(dwrVaultFile, 'utf8');
+      const parsed = JSON.parse(rawText);
+      const rawSummary = parsed?.summary || {};
+      const lastRateByItcode: Record<string, number> = rawSummary.lastRateByItcode || {};
+      const stockInByItcode: Record<string, number> = rawSummary.stockInByItcode || {};
+      const { lastRateByItcode: _omitR, stockInByItcode: _omitS, ...publicSummary } = rawSummary;
+      const tables: Record<string, Array<Record<string, any>>> = parsed?.tables || {};
+
+      // Sort key chronological tables newest-first so dashboard shows latest entries first
+      const sortByDateDesc = (rows: Array<Record<string, any>>, dateFields: string[]) => {
+        if (!Array.isArray(rows) || rows.length < 2) return rows;
+        rows.sort((a, b) => {
+          let da = '';
+          let db = '';
+          for (const df of dateFields) {
+            if (!da && a[df]) da = String(a[df]);
+            if (!db && b[df]) db = String(b[df]);
+          }
+          if (da === db) return (Number(b.SRNO || 0) - Number(a.SRNO || 0));
+          return db.localeCompare(da);
+        });
+        return rows;
+      };
+
+      if (tables.FORM) sortByDateDesc(tables.FORM, ['DATE1', 'CURR_DT']);
+      if (tables.FORM_NEW) sortByDateDesc(tables.FORM_NEW, ['DATE1', 'DUEDATE']);
+      if (tables.PRT_MST) sortByDateDesc(tables.PRT_MST, ['DT', 'CURR_DT']);
+      if (tables.PRT_DTL) sortByDateDesc(tables.PRT_DTL, ['DT']);
+      if (tables.INST_CMT) sortByDateDesc(tables.INST_CMT, ['VDATE', 'CDATE']);
+      if (tables.FORM_ITEM) sortByDateDesc(tables.FORM_ITEM, ['DT']);
+      if (tables.PUR_DTL) tables.PUR_DTL.sort((a, b) => (Number(b.SRNO || 0) - Number(a.SRNO || 0)));
+      if (tables.PURCHASE_IN) tables.PURCHASE_IN.sort((a, b) => (Number(b.IN_SRNO || 0) - Number(a.IN_SRNO || 0)));
+      if (tables.ITEM) tables.ITEM.sort((a, b) => (Number(b.ITCODE || 0) - Number(a.ITCODE || 0)));
+
+      // Strip any sensitive column defensively on load
+      if (Array.isArray(tables.MUSER)) {
+        tables.MUSER = tables.MUSER.map(row => {
+          const { PSD: _p, OTP_YN: _o, ...safe } = row;
+          return safe;
+        });
+      }
+
+      const searchIndex: Record<string, string[]> = {};
+      const facets: Record<string, { years: string[]; branches: string[]; categories: string[] }> = {};
+
+      for (const [tblName, rows] of Object.entries(tables)) {
+        if (!Array.isArray(rows)) continue;
+        const yrSet = new Set<string>();
+        const brSet = new Set<string>();
+        const catSet = new Set<string>();
+        const idxArr: string[] = new Array(rows.length);
+
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const dt = String(r.DATE1 || r.DT || r.VDATE || r.CURR_DT || '');
+          if (dt.length >= 4 && /^\d{4}/.test(dt) && dt.slice(0, 4) <= '2026') {
+            yrSet.add(dt.slice(0, 4));
+          }
+          if (r.BR_CODE !== undefined && r.BR_CODE !== null) {
+            brSet.add(String(r.BR_CODE));
+          }
+          const cat = String(r.CATAGORY || r.CATNAME || r.TYPE_FORM || '').trim();
+          if (cat && cat.length <= 40) {
+            catSet.add(cat.toUpperCase());
+          }
+          const parts: string[] = [];
+          for (const k of ['ACNO', 'CNAME', 'CFNAME', 'CMOBILE', 'CNEWNIC', 'CRESADD', 'MIX_ITEM', 'ITNAME', 'CATAGORY', 'BRAND', 'ENGNO', 'ENG_NO', 'CHNO', 'CH_NO', 'SERIAL_NO', 'REGNO', 'SECTOR', 'REMARKS', 'NAME', 'ID_NAME', 'NERRATION', 'REF_NAME', 'SRNO', 'ITCODE', 'GODOWN', 'USER_NAME', 'UNAME', 'G1NAME', 'G1MOBILE', 'OLD_ACC', 'COMMITMENT', 'LP_REMARKS']) {
+            if (r[k] !== undefined && r[k] !== null && r[k] !== '') {
+              parts.push(String(r[k]));
+            }
+          }
+          idxArr[i] = parts.join(' ').toLowerCase();
+        }
+        searchIndex[tblName] = idxArr;
+        facets[tblName] = {
+          years: Array.from(yrSet).sort((a, b) => b.localeCompare(a)).slice(0, 20),
+          branches: Array.from(brSet).sort(),
+          categories: Array.from(catSet).sort().slice(0, 50),
+        };
+      }
+
+      dwrVaultCache = {
+        mtimeMs: stat.mtimeMs,
+        summary: publicSummary,
+        tables,
+        searchIndex,
+        facets,
+        lastRateByItcode,
+        stockInByItcode,
+      };
+      return dwrVaultCache;
+    } catch {
+      return null;
+    }
+  };
+
+  const filterDwrTableRows = (
+    vault: CachedDwrVault,
+    tblName: string,
+    opts: { q?: string; year?: string; branch?: string; category?: string }
+  ): Array<Record<string, any>> => {
+    const rows = vault.tables[tblName] || [];
+    const idx = vault.searchIndex[tblName] || [];
+    const q = (opts.q || '').trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const year = opts.year && opts.year !== 'all' ? opts.year.trim() : '';
+    const branch = opts.branch && opts.branch !== 'all' ? opts.branch.trim() : '';
+    const category = opts.category && opts.category !== 'all' ? opts.category.trim().toUpperCase() : '';
+
+    if (tokens.length === 0 && !year && !branch && !category) {
+      return rows;
+    }
+
+    const out: Array<Record<string, any>> = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (year) {
+        const dt = String(r.DATE1 || r.DT || r.VDATE || r.CURR_DT || '');
+        if (!dt.startsWith(year)) continue;
+      }
+      if (branch && String(r.BR_CODE ?? '') !== branch) continue;
+      if (category) {
+        const cat = String(r.CATAGORY || r.CATNAME || r.TYPE_FORM || '').trim().toUpperCase();
+        if (cat !== category) continue;
+      }
+      if (tokens.length > 0) {
+        const hay = idx[i] || '';
+        let match = true;
+        for (const tok of tokens) {
+          if (!hay.includes(tok)) {
+            match = false;
+            break;
+          }
+        }
+        if (!match) continue;
+      }
+      out.push(r);
+    }
+    return out;
+  };
+
+  app.get('/api/dwr-vault/summary', async (_req: Request, res: Response) => {
+    const vault = await getDwrVault();
+    if (!vault) {
+      res.status(404).json({ error: 'DWR full dump vault file not found on server.' });
+      return;
+    }
+    res.json({ summary: vault.summary });
+  });
+
+  app.get('/api/dwr-vault/table/:table', async (req: Request, res: Response) => {
+    const tblName = String(req.params.table || '').trim().toUpperCase();
+    if (!ALLOWED_DWR_TABLES.has(tblName)) {
+      res.status(400).json({ error: `Unsupported DWR table "${tblName}".` });
+      return;
+    }
+    const vault = await getDwrVault();
+    if (!vault) {
+      res.status(404).json({ error: 'DWR full dump vault file not found on server.' });
+      return;
+    }
+
+    const q = String(req.query.q || '');
+    const year = String(req.query.year || 'all');
+    const branch = String(req.query.branch || 'all');
+    const category = String(req.query.category || 'all');
+    const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+    const limit = Math.min(200, Math.max(10, Math.floor(Number(req.query.limit) || 50)));
+
+    const totalRows = (vault.tables[tblName] || []).length;
+    const matched = filterDwrTableRows(vault, tblName, { q, year, branch, category });
+    const filteredRows = matched.length;
+    const totalPages = Math.max(1, Math.ceil(filteredRows / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+    const rows = matched.slice(start, start + limit);
+
+    res.json({
+      table: tblName,
+      totalRows,
+      filteredRows,
+      page: safePage,
+      limit,
+      totalPages,
+      rows,
+      facets: vault.facets[tblName] || { years: [], branches: [], categories: [] },
+    });
+  });
+
+  app.get('/api/dwr-vault/search', async (req: Request, res: Response) => {
+    const vault = await getDwrVault();
+    if (!vault) {
+      res.status(404).json({ error: 'DWR full dump vault file not found on server.' });
+      return;
+    }
+    const q = String(req.query.q || '').trim();
+    const limit = Math.min(50, Math.max(5, Math.floor(Number(req.query.limit) || 20)));
+    if (!q) {
+      res.json({ query: '', results: {} });
+      return;
+    }
+    const searchTables = ['FORM', 'FORM_NEW', 'ITEM', 'PUR_DTL', 'PRT_DTL', 'INST_DTL', 'INST_CMT', 'FORM_ITEM'];
+    const results: Record<string, { count: number; rows: Array<Record<string, any>> }> = {};
+    for (const tbl of searchTables) {
+      const matched = filterDwrTableRows(vault, tbl, { q });
+      results[tbl] = { count: matched.length, rows: matched.slice(0, limit) };
+    }
+    res.json({ query: q, results });
+  });
+
+  app.get('/api/dwr-vault/bootstrap-erp', async (_req: Request, res: Response) => {
+    const vault = await getDwrVault();
+    if (!vault) {
+      res.status(404).json({ error: 'DWR full dump vault file not found on server.' });
+      return;
+    }
+
+    const items = (vault.tables.ITEM || [])
+      .filter(it => it.ITCODE !== undefined && it.ITCODE !== null)
+      .map(it => {
+        const itcode = Number(it.ITCODE);
+        const derivedRate = Number(it.RATE || 0) || Number(vault.lastRateByItcode[String(itcode)] || 0);
+        const stockInQty = Number(vault.stockInByItcode[String(itcode)] || 0);
+        return {
+          itcode,
+          name: String(it.ITNAME || `Item #${itcode}`).trim(),
+          category: String(it.CATAGORY || 'General').trim(),
+          brand: String(it.BRAND || 'General').trim(),
+          itemCode: String(it.ITEM_CODE || itcode).trim(),
+          saleRate: derivedRate > 0 && derivedRate < 1e7 ? Math.round(derivedRate) : 0,
+          stockInQty,
+          brCode: Number(it.BR_CODE || 1),
+        };
+      });
+
+    const godowns = (vault.tables.GODOWN || []).map(g => ({
+      srno: Number(g.SRNO || 1),
+      name: String(g.GDN_NAME || 'SHOP').trim(),
+      brCode: Number(g.BR_CODE || 1),
+    }));
+
+    const operators = (vault.tables.MUSER || []).map(u => ({
+      ucode: Number(u.UCODE || 0),
+      uname: String(u.UNAME || 'STAFF').trim(),
+      brCode: Number(u.BR_CODE || 1),
+      brName: String(u.BR_NAME || 'WR ELECTRONICS').trim(),
+      category: String(u.CATAGORY || 'Operator').trim(),
+    }));
+
+    const commitments = (vault.tables.INST_CMT || []).map(c => ({
+      srno: Number(c.SRNO || 0),
+      acno: String(c.ACNO || '').trim(),
+      vdate: String(c.VDATE || '').trim(),
+      cdate: String(c.CDATE || c.VDATE || '').trim(),
+      remarks: String(c.REMARKS || '').trim(),
+      name: String(c.NAME || '').trim(),
+      brCode: Number(c.BR_CODE || 1),
+      userName: String(c.USER_NAME || 'ADMIN-1').trim(),
+    }));
+
+    // Most recent 250 FORM rows from 2026 for live Installments module browsing
+    const recentForms = (vault.tables.FORM || [])
+      .filter(f => f.ACNO && f.CNAME && String(f.DATE1 || '').startsWith('2026'))
+      .slice(0, 250);
+
+    // Group latest 60 unique purchase vouchers from PUR_DTL for Purchases module visibility
+    const purMap = new Map<number, { srno: number; godown: string; items: any[]; totalValue: number }>();
+    for (const r of vault.tables.PUR_DTL || []) {
+      const srno = Number(r.SRNO || 0);
+      if (!srno) continue;
+      let grp = purMap.get(srno);
+      if (!grp) {
+        if (purMap.size >= 60) continue;
+        grp = { srno, godown: String(r.GODOWN || 'SHOP'), items: [], totalValue: 0 };
+        purMap.set(srno, grp);
+      }
+      const qty = Math.max(1, Number(r.DR_QTY || 1));
+      const rate = Number(r.SALE_RATE || 0) || Number(vault.lastRateByItcode[String(r.ITCODE || '')] || 0);
+      const safeRate = rate > 0 && rate < 1e7 ? Math.round(rate) : 0;
+      grp.items.push({
+        itcode: Number(r.ITCODE || 0),
+        itname: String(r.ITNAME || `Item #${r.ITCODE || 0}`),
+        brand: String(r.BRAND || 'General'),
+        category: String(r.CATAGORY || 'General'),
+        qty,
+        saleRate: safeRate,
+        engNo: r.ENG_NO ? String(r.ENG_NO) : undefined,
+        chNo: r.CH_NO ? String(r.CH_NO) : undefined,
+        serialNo: r.SERIAL_NO ? String(r.SERIAL_NO) : undefined,
+      });
+      grp.totalValue += safeRate * qty;
+    }
+
+    const recentReturns = (vault.tables.PRT_MST || []).slice(0, 80);
+
+    res.json({
+      items,
+      godowns,
+      operators,
+      commitments,
+      recentForms,
+      recentReturns,
+      recentPurchases: Array.from(purMap.values()),
+    });
+  });
+
+  app.get('/api/dwr-vault/export/:table', async (req: Request, res: Response) => {
+    const tblName = String(req.params.table || '').trim().toUpperCase();
+    if (!ALLOWED_DWR_TABLES.has(tblName)) {
+      res.status(400).json({ error: `Unsupported DWR table "${tblName}".` });
+      return;
+    }
+    const vault = await getDwrVault();
+    if (!vault) {
+      res.status(404).json({ error: 'DWR full dump vault file not found on server.' });
+      return;
+    }
+    const matched = filterDwrTableRows(vault, tblName, {
+      q: String(req.query.q || ''),
+      year: String(req.query.year || 'all'),
+      branch: String(req.query.branch || 'all'),
+      category: String(req.query.category || 'all'),
+    });
+
+    const colsSet = new Set<string>();
+    for (const r of matched.slice(0, 500)) {
+      Object.keys(r).forEach(k => {
+        if (k !== 'PSD' && k !== 'OTP_YN') colsSet.add(k);
+      });
+    }
+    const cols = Array.from(colsSet);
+    const csvCell = (val: unknown): string => {
+      let s = val === undefined || val === null ? '' : String(val);
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      if (/[",\n\r]/.test(s)) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    };
+
+    const lines = [cols.map(csvCell).join(',')];
+    for (const r of matched) {
+      lines.push(cols.map(c => csvCell(r[c])).join(','));
+    }
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="DWR_${tblName}_${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(lines.join('\n'));
+  });
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
   });

@@ -31,6 +31,7 @@ import {
 import { ACCOUNT_IDS } from '../../services/accounting';
 import type { DashboardActivityCategory, FormSubmissionRecord, FormSubmissionType } from '../../types/erp';
 import { ClientInquiryFinder } from './ClientInquiryFinder';
+import { DwrFullVaultDashboard } from './DwrFullVaultDashboard';
 
 interface DashboardViewProps {
   onNavigate: (module: string) => void;
@@ -504,7 +505,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }));
   }, [products]);
 
-  const isEmptyDatabase = products.length === 0 && sales.length === 0 && purchases.length === 0;
+  const isEmptyDatabase =
+    products.length === 0 &&
+    sales.length === 0 &&
+    purchases.length === 0 &&
+    installments.length === 0 &&
+    !oracleMigration;
 
   return (
     <>
@@ -775,6 +781,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Complete WR Electronics DWR Backup Dashboard (94,547 Records / 17 Tables) */}
+      <DwrFullVaultDashboard
+        currencySymbol={showroomSettings.currencySymbol || '₨'}
+        onNavigate={onNavigate}
+      />
 
       {exportNotice && (
         <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-950 text-xs flex items-center justify-between gap-2">

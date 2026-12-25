@@ -1029,6 +1029,61 @@ export function buildDwrMigrationWorkbook(migration: OracleMigrationSnapshot): X
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(branchRows), 'DWR_BRANCHES');
   }
 
+  const cashOldItemRows = (migration.cashOldItems || []).map(c => ({
+    'SR #': c.srno,
+    'Item Code': c.itcode,
+    'Qty': c.drQty,
+    'Rate (PKR)': c.rate,
+    'Value (PKR)': Math.round((c.drQty || 0) * (c.rate || 0) * 100) / 100,
+  }));
+  if (cashOldItemRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cashOldItemRows), 'DWR_CASH_OLD_ITEM');
+  }
+
+  const chqInstRows = (migration.chqInstallments || []).map(c => ({
+    'SR #': c.srno,
+    'A/C #': c.acno,
+    'Received Date': c.recDate,
+    'Post Date': c.postDate,
+    'Bank / Channel': c.bankName,
+    'Cheque / Ref #': c.chequeNo,
+    'Amount (PKR)': c.amount,
+    'Status': c.status,
+    'Branch': c.brCode,
+  }));
+  if (chqInstRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(chqInstRows), 'DWR_CHQ_INSTALLMENT');
+  }
+
+  const dealerRows = (migration.dealersMaster || []).map(d => ({
+    'Dealer ID': d.idAc,
+    'Name': d.name,
+    'Group': d.headName,
+    'Contact Person': d.contactPerson,
+    'Phone 1': d.cell1,
+    'Phone 2': d.cell2,
+    'Address': d.address,
+    'Area': d.area,
+    'Branch Code': d.brCode,
+    'Branch Name': d.brName,
+    'User': d.userName,
+  }));
+  if (dealerRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dealerRows), 'DWR_DEALERS');
+  }
+
+  const dealerOldRows = (migration.dealersOld || []).map(d => ({
+    'Dealer ID': d.idAc,
+    'Name': d.name,
+    'Group': d.headName,
+    'Branch Code': d.brCode,
+    'Branch Name': d.brName,
+    'User': d.userName,
+  }));
+  if (dealerOldRows.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dealerOldRows), 'DWR_DEALERS_OLD');
+  }
+
   const actRows = (migration.activities || []).map(a => ({
     'Seq #': a.sequenceNo,
     'UCODE': a.ucode,

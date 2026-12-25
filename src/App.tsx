@@ -26,7 +26,8 @@ import { SuperAdminView } from './components/admin/SuperAdminView';
 import {
   subscribeToDatabase, checkInVisitor, markStaffCheckIn, getEmployees,
   getLastCloudSyncError, clearLastCloudSyncError, hydrateMonthlyFormsFromStorage,
-  hydrateOracleMigrationFromStorage, hydrateErpDatabaseFromStorage
+  hydrateOracleMigrationFromStorage, hydrateErpDatabaseFromStorage,
+  hydrateDwrVaultIntoErpDatabase
 } from './services/storage';
 import { useAuth } from './context/AuthContext';
 
@@ -51,6 +52,7 @@ export default function App() {
     void hydrateErpDatabaseFromStorage();
     void hydrateMonthlyFormsFromStorage();
     void hydrateOracleMigrationFromStorage();
+    void hydrateDwrVaultIntoErpDatabase();
     const unsubscribe = subscribeToDatabase(() => {
       setDbVersion(v => v + 1);
     });
