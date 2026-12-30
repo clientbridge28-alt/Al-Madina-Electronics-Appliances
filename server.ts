@@ -2480,7 +2480,7 @@ async function startServer() {
     'FORM', 'FORM_NEW', 'ITEM', 'PUR_DTL', 'PURCHASE_IN',
     'PRT_MST', 'PRT_DTL', 'FORM_ITEM', 'INST_DTL', 'INST_CMT',
     'PAY_MST', 'PAY_DTL', 'MON_REC_DUMMY', 'MUSER', 'GODOWN',
-    'ITEM_BACK', 'ITEM_DUMMY',
+    'ITEM_BACK', 'ITEM_DUMMY', 'DEBIT',
   ]);
 
   interface CachedDwrVault {

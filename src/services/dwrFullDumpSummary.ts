@@ -25,7 +25,8 @@ export type DwrVaultTableName =
   | 'MUSER'
   | 'GODOWN'
   | 'ITEM_BACK'
-  | 'ITEM_DUMMY';
+  | 'ITEM_DUMMY'
+  | 'DEBIT';
 
 export interface DwrVaultTrendPoint {
   year?: string;
@@ -166,9 +167,10 @@ export const DWR_FULL_DUMP_STATIC_SUMMARY: DwrVaultSummary = {
     "PRT_DTL": 10118,
     "PURCHASE_IN": 39506,
     "PUR_DTL": 14744,
-    "FORM": 21462
+    "FORM": 21462,
+    "DEBIT": 20639
   },
-  "totalRecords": 94547,
+  "totalRecords": 115186,
   "financials": {
     "totalContractValue": 1198360190,
     "totalAdvanceValue": 241109610,

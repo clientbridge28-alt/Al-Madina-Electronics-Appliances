@@ -72,6 +72,23 @@ const TABLE_DEFS: TableMetaDef[] = [
     ],
   },
   {
+    name: 'DEBIT',
+    label: 'Installment Schedules (DEBIT)',
+    shortDesc: '20,639 customer installment schedule ledger accounts (225,568 payment lines)',
+    columns: [
+      { key: 'ACNO', label: 'A/C #' },
+      { key: 'FIRST_DUE_DATE', label: 'First Due' },
+      { key: 'LAST_DUE_DATE', label: 'Last Due' },
+      { key: 'TOTAL_MONTHS', label: 'Total Months', align: 'right' },
+      { key: 'PAID_COUNT', label: 'Paid', align: 'right' },
+      { key: 'UNPAID_COUNT', label: 'Unpaid', align: 'right' },
+      { key: 'STATUS', label: 'Status' },
+      { key: 'MONTHLY', label: 'Monthly', align: 'right', money: true },
+      { key: 'LATEST_BALANCE', label: 'Balance', align: 'right', money: true },
+      { key: 'BR_CODE', label: 'BR' },
+    ],
+  },
+  {
     name: 'ITEM',
     label: 'Product Catalog',
     shortDesc: 'Master electronics, appliance & bike catalog',

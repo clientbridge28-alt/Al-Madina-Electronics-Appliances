@@ -552,7 +552,7 @@ export const ClientInquiryFinder: React.FC<ClientInquiryFinderProps> = ({
               ...(totalBatch5Forms > 0 ? [{ id: 'b5Forms' as const, label: `Batch5 A/Cs (${results.batch5Forms.length})` }] : []),
               ...(totalBatch5Slips > 0 ? [{ id: 'b5Slips' as const, label: `Batch5 Slips (${results.batch5Slips.length})` }] : []),
               ...(totalBatch5PurMst > 0 ? [{ id: 'purHeaders' as const, label: `PUR Headers (${results.batch5PurMst.length})` }] : []),
-              ...(totalLegacyDebitAccounts > 0 ? [{ id: 'legacyDebits' as const, label: `Legacy A/Cs (${results.legacyDebitAccounts.length + results.anomalousLoops.length})` }] : []),
+              ...(totalLegacyDebitAccounts > 0 ? [{ id: 'legacyDebits' as const, label: `Legacy A/Cs (${query.trim() ? results.legacyDebitAccounts.length + results.anomalousLoops.length : totalLegacyDebitAccounts.toLocaleString('en-PK')})` }] : []),
               ...(totalCash > 0 ? [{ id: 'cash' as const, label: `Cash (${results.cashSales.length})` }] : []),
             ] as Array<{ id: InquiryTab; label: string }>
           ).map(tab => (
@@ -1059,7 +1059,7 @@ export const ClientInquiryFinder: React.FC<ClientInquiryFinderProps> = ({
           {showLegacyDebits && (
             <div>
               <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                Legacy Installment Accounts — DEBIT ({results.legacyDebitAccounts.length}
+                Legacy Installment Accounts — DEBIT ({query.trim() ? results.legacyDebitAccounts.length : totalLegacyDebitAccounts.toLocaleString('en-PK')} total accounts
                 {visibleLegacyDebits.length < results.legacyDebitAccounts.length ? `, showing ${visibleLegacyDebits.length} — open Legacy A/Cs tab to see all` : ''})
               </h4>
               <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg max-h-[340px] overflow-y-auto">
