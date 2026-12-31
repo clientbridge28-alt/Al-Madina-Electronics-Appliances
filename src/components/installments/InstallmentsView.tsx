@@ -28,6 +28,9 @@ import { InstallmentPlanBuilder, InstallmentPlanDraftPayload } from './Installme
 import { authorizedApiFetch } from '../../services/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { exportInstallmentsToExcel } from '../../services/excelService';
+import { VaultCustomersArchivePanel } from '../common/VaultCustomersArchivePanel';
+import { VaultDebitLedgerPanel } from '../common/VaultDebitLedgerPanel';
+import { DWR_FULL_DUMP_STATIC_SUMMARY } from '../../services/dwrFullDumpSummary';
 
 async function compressPhotoToDataUrl(file: File, maxDim = 480, quality = 0.65): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -74,7 +77,7 @@ export const InstallmentsView: React.FC<InstallmentsViewProps> = ({ autoOpenNewT
   const employees = getEmployees();
   const settings = getSettings();
 
-  const [viewMode, setViewMode] = useState<'accounts' | 'dueSchedule' | 'commitments'>('accounts');
+  const [viewMode, setViewMode] = useState<'archive' | 'debitLedgers' | 'accounts' | 'dueSchedule' | 'commitments'>('archive');
   const [dueFilter, setDueFilter] = useState<'all' | 'overdue' | 'today' | 'week'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Overdue' | 'Completed' | 'Closed Early'>('All');
@@ -192,7 +195,7 @@ export const InstallmentsView: React.FC<InstallmentsViewProps> = ({ autoOpenNewT
   const handleQuickCreateCustomer = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = qcName.trim() || 'Walk-in Customer';
-    const cleanPhone = qcPhone.trim() || 'N/A';
+    const cleanPhone = qcPhone.trim();
     const newId = `CUST-${Date.now().toString().slice(-5)}`;
     const newCust: Customer = {
       id: newId,
@@ -204,7 +207,7 @@ export const InstallmentsView: React.FC<InstallmentsViewProps> = ({ autoOpenNewT
       city: settings.city || 'Karachi',
       openingBalance: 0,
       currentBalance: 0,
-      creditLimit: 500000,
+      creditLimit: 0,
       customerType: 'Installment',
       createdAt: new Date().toISOString().split('T')[0],
     };
@@ -615,14 +618,43 @@ export const InstallmentsView: React.FC<InstallmentsViewProps> = ({ autoOpenNewT
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setViewMode('accounts')}
+            onClick={() => setViewMode('archive')}
             className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition whitespace-nowrap shrink-0 ${
-              viewMode === 'accounts'
+              viewMode === 'archive'
                 ? 'bg-slate-900 text-white border-slate-900'
                 : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
             }`}
           >
-            <span>Accounts ({installments.length})</span>
+            <span>
+              All Backup Contracts (
+              {(
+                DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM +
+                DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM_NEW
+              ).toLocaleString()}
+              )
+            </span>
+          </button>
+
+          <button
+            onClick={() => setViewMode('debitLedgers')}
+            className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition whitespace-nowrap shrink-0 ${
+              viewMode === 'debitLedgers'
+                ? 'bg-emerald-700 text-white border-emerald-700'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span>DEBIT Ledgers ({DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.DEBIT.toLocaleString()})</span>
+          </button>
+
+          <button
+            onClick={() => setViewMode('accounts')}
+            className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition whitespace-nowrap shrink-0 ${
+              viewMode === 'accounts'
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span>Active ERP ({installments.length})</span>
           </button>
 
           <button
@@ -697,33 +729,40 @@ export const InstallmentsView: React.FC<InstallmentsViewProps> = ({ autoOpenNewT
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Financed</span>
-          <p className="text-2xl font-black text-slate-900 font-mono mt-1">
-            ₨ {(totalFinancedPortfolio / 1000).toFixed(0)}k
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Full Backup Portfolio</span>
+          <p className="text-2xl font-black text-blue-700 font-mono mt-1">
+            {(
+              DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM +
+              DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM_NEW
+            ).toLocaleString()}
           </p>
-          <p className="text-xs text-slate-400 mt-0.5">{installments.length} Accounts</p>
+          <p className="text-xs text-slate-400 mt-0.5">
+            ₨ {(DWR_FULL_DUMP_STATIC_SUMMARY.financials.totalContractValue / 1e6).toFixed(1)}M total contract value
+          </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Recovered</span>
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">DEBIT Ledger Accounts</span>
           <p className="text-2xl font-black text-emerald-700 font-mono mt-1">
-            ₨ {(totalRecovered / 1000).toFixed(0)}k
+            {DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.DEBIT.toLocaleString()}
           </p>
           <p className="text-xs text-emerald-600 mt-0.5 font-medium">
-            {((totalRecovered / (totalFinancedPortfolio || 1)) * 100).toFixed(1)}% recovery rate
+            225,568 monthly recovery lines
           </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Pending Dues</span>
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active ERP Pending</span>
           <p className="text-2xl font-black text-slate-900 font-mono mt-1">
             ₨ {(totalPendingRecovery / 1000).toFixed(0)}k
           </p>
-          <p className="text-xs text-slate-400 mt-0.5">Scheduled monthly recovery</p>
+          <p className="text-xs text-slate-400 mt-0.5">
+            {installments.length} live plans • ₨ {(totalRecovered / 1000).toFixed(0)}k recovered
+          </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Overdue Accounts</span>
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Overdue Plans</span>
           <p className={`text-2xl font-black font-mono mt-1 ${overdueCount > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
             {overdueCount}
           </p>
@@ -731,7 +770,11 @@ export const InstallmentsView: React.FC<InstallmentsViewProps> = ({ autoOpenNewT
         </div>
       </div>
 
-      {viewMode === 'commitments' ? (
+      {viewMode === 'archive' ? (
+        <VaultCustomersArchivePanel mode="installments" />
+      ) : viewMode === 'debitLedgers' ? (
+        <VaultDebitLedgerPanel />
+      ) : viewMode === 'commitments' ? (
         <div className="rounded-2xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
           <div className="p-4 border-b border-slate-100 flex items-center justify-between">
             <div>

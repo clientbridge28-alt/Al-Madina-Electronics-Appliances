@@ -2483,6 +2483,52 @@ async function startServer() {
     'ITEM_BACK', 'ITEM_DUMMY', 'DEBIT',
   ]);
 
+  interface CombinedVaultCustomer {
+    source: 'FORM' | 'FORM_NEW';
+    acno: string;
+    cname: string;
+    cfname: string;
+    cmobile: string;
+    cnewnic: string;
+    cresadd: string;
+    sector: string;
+    typeForm: string;
+    item: string;
+    brand: string;
+    catname: string;
+    model: string;
+    engno: string;
+    chno: string;
+    regno: string;
+    date1: string;
+    duedate: string;
+    brCode: number;
+    total: number;
+    advance: number;
+    monthly: number;
+    noOfMonth: number;
+    balance: number;
+    lp: string;
+    userName: string;
+    refName: string;
+    oldAcc: string;
+    commitment: string;
+    g1Name: string;
+    g1Fname: string;
+    g1Phone: string;
+    g1Cnic: string;
+    g1Address: string;
+    g2Name: string;
+    g2Phone: string;
+    g2Cnic: string;
+    debitStatus?: string;
+    debitTotalMonths?: number;
+    debitPaidCount?: number;
+    debitUnpaidCount?: number;
+    debitLatestBalance?: number;
+    debitLastDueDate?: string;
+  }
+
   interface CachedDwrVault {
     mtimeMs: number;
     summary: any;
@@ -2491,6 +2537,12 @@ async function startServer() {
     facets: Record<string, { years: string[]; branches: string[]; categories: string[] }>;
     lastRateByItcode: Record<string, number>;
     stockInByItcode: Record<string, number>;
+    formByAcno: Map<string, Record<string, any>>;
+    debitByAcno: Map<string, Record<string, any>>;
+    combinedCustomers: CombinedVaultCustomer[];
+    combinedCustomerSearch: string[];
+    combinedFacets: { years: string[]; branches: string[]; categories: string[] };
+    uniqueAcnoCount: number;
   }
 
   const DWR_SEARCH_FIELDS = [
@@ -2498,7 +2550,7 @@ async function startServer() {
     'ITNAME', 'CATAGORY', 'BRAND', 'ENGNO', 'ENG_NO', 'CHNO', 'CH_NO',
     'SERIAL_NO', 'REGNO', 'SECTOR', 'REMARKS', 'NAME', 'ID_NAME', 'NERRATION',
     'REF_NAME', 'SRNO', 'ITCODE', 'GODOWN', 'USER_NAME', 'UNAME', 'G1NAME',
-    'G1MOBILE', 'OLD_ACC', 'COMMITMENT', 'LP_REMARKS',
+    'G1MOBILE', 'OLD_ACC', 'COMMITMENT', 'LP_REMARKS', 'CREMARKS', 'STATUS',
   ] as const;
 
   let dwrVaultCache: CachedDwrVault | null = null;
@@ -2590,6 +2642,133 @@ async function startServer() {
         };
       }
 
+      // Pre-build fast ACNO lookup maps & combined customer/contract directory (FORM + FORM_NEW + DEBIT)
+      const formByAcno = new Map<string, Record<string, any>>();
+      const debitByAcno = new Map<string, Record<string, any>>();
+      const uniqueAcnoSet = new Set<string>();
+
+      const rawDebits = Array.isArray(tables.DEBIT) ? tables.DEBIT : [];
+      for (let i = 0; i < rawDebits.length; i++) {
+        const d = rawDebits[i];
+        const acnoKey = String(d.ACNO || '').trim().toUpperCase();
+        if (!acnoKey) continue;
+        uniqueAcnoSet.add(acnoKey);
+        if (!debitByAcno.has(acnoKey)) {
+          debitByAcno.set(acnoKey, d);
+        }
+      }
+
+      const combinedCustomers: CombinedVaultCustomer[] = [];
+      const combinedCustomerSearch: string[] = [];
+      const combinedYears = new Set<string>();
+      const combinedBranches = new Set<string>();
+      const combinedCats = new Set<string>();
+
+      const pushCombinedRow = (r: Record<string, any>, source: 'FORM' | 'FORM_NEW') => {
+        const acno = String(r.ACNO || '').trim();
+        const acnoKey = acno.toUpperCase();
+        if (acnoKey) {
+          uniqueAcnoSet.add(acnoKey);
+          if (source === 'FORM' && !formByAcno.has(acnoKey)) {
+            formByAcno.set(acnoKey, r);
+          }
+        }
+        const total = Math.max(0, Number(r.TOTAL || 0));
+        const advance = Math.max(0, Number(r.ADVANCE || 0));
+        const rawBal = r.BALANCE !== undefined && r.BALANCE !== null ? Number(r.BALANCE) : NaN;
+        const deb = acnoKey ? debitByAcno.get(acnoKey) : undefined;
+        const debBal = deb && deb.LATEST_BALANCE !== undefined && deb.LATEST_BALANCE !== null ? Number(deb.LATEST_BALANCE) : NaN;
+        const balance = Number.isFinite(rawBal) && rawBal >= 0
+          ? rawBal
+          : Number.isFinite(debBal) && debBal >= 0
+          ? debBal
+          : Math.max(0, total - advance);
+        const date1 = String(r.DATE1 || '').slice(0, 10);
+        const brCode = Number(r.BR_CODE || 1);
+        const catname = String(r.CATNAME || r.TYPE_FORM || '').trim();
+        const item = String(r.MIX_ITEM || r.CREMARKS || r.MODEL || r.CATNAME || '').trim();
+        const cname = String(r.CNAME || '').trim();
+        const cfname = String(r.CFNAME || '').trim();
+        const cmobile = String(r.CMOBILE || '').trim();
+        const cnewnic = String(r.CNEWNIC || '').trim();
+        const cresadd = String(r.CRESADD || '').trim();
+        const sector = String(r.SECTOR || '').trim();
+
+        if (date1.length >= 4 && /^\d{4}/.test(date1) && date1.slice(0, 4) <= '2026') {
+          combinedYears.add(date1.slice(0, 4));
+        }
+        combinedBranches.add(String(brCode));
+        if (catname && catname.length <= 40) combinedCats.add(catname.toUpperCase());
+
+        combinedCustomers.push({
+          source,
+          acno,
+          cname,
+          cfname,
+          cmobile,
+          cnewnic,
+          cresadd,
+          sector,
+          typeForm: String(r.TYPE_FORM || (source === 'FORM_NEW' ? 'AUTOS' : '')).trim(),
+          item,
+          brand: String(r.BRAND || '').trim(),
+          catname,
+          model: String(r.MODEL || '').trim(),
+          engno: String(r.ENGNO || '').trim(),
+          chno: String(r.CHNO || '').trim(),
+          regno: String(r.REGNO || '').trim(),
+          date1,
+          duedate: String(r.DUEDATE || '').slice(0, 10),
+          brCode,
+          total,
+          advance,
+          monthly: Math.max(0, Number(r.MONTHLY || deb?.MONTHLY || 0)),
+          noOfMonth: Math.max(0, Number(r.NO_OF_MONTH || deb?.TOTAL_MONTHS || 0)),
+          balance: Math.round(balance),
+          lp: String(r.LP || '').trim(),
+          userName: String(r.USER_NAME || '').trim(),
+          refName: String(r.REF_NAME || '').trim(),
+          oldAcc: String(r.OLD_ACC || '').trim(),
+          commitment: String(r.COMMITMENT || '').trim(),
+          g1Name: String(r.G1NAME || '').trim(),
+          g1Fname: String(r.G1FNAME || '').trim(),
+          g1Phone: String(r.G1PHRES || r.G1MOBILE || '').trim(),
+          g1Cnic: String(r.G1NIC || '').trim(),
+          g1Address: String(r.G1RESADD || '').trim(),
+          g2Name: String(r.G2NAME || '').trim(),
+          g2Phone: String(r.G2PHRES || r.G2MOBILE || '').trim(),
+          g2Cnic: String(r.G2NIC || '').trim(),
+          debitStatus: deb ? String(deb.STATUS || '').trim() : undefined,
+          debitTotalMonths: deb ? Number(deb.TOTAL_MONTHS || 0) : undefined,
+          debitPaidCount: deb ? Number(deb.PAID_COUNT || 0) : undefined,
+          debitUnpaidCount: deb ? Number(deb.UNPAID_COUNT || 0) : undefined,
+          debitLatestBalance: deb && deb.LATEST_BALANCE !== undefined ? Math.round(Number(deb.LATEST_BALANCE)) : undefined,
+          debitLastDueDate: deb?.LAST_DUE_DATE ? String(deb.LAST_DUE_DATE).slice(0, 10) : undefined,
+        });
+
+        combinedCustomerSearch.push(
+          [
+            acno, cname, cfname, cmobile, cnewnic, cresadd, sector, item,
+            r.BRAND, r.MODEL, r.ENGNO, r.CHNO, r.REGNO, r.G1NAME, r.G1PHRES,
+            r.REF_NAME, r.OLD_ACC, r.USER_NAME, deb?.STATUS,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+        );
+      };
+
+      const rawForms = Array.isArray(tables.FORM) ? tables.FORM : [];
+      for (let i = 0; i < rawForms.length; i++) pushCombinedRow(rawForms[i], 'FORM');
+      const rawFormsNew = Array.isArray(tables.FORM_NEW) ? tables.FORM_NEW : [];
+      for (let i = 0; i < rawFormsNew.length; i++) pushCombinedRow(rawFormsNew[i], 'FORM_NEW');
+
+      const combinedFacets = {
+        years: Array.from(combinedYears).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)).slice(0, 25),
+        branches: Array.from(combinedBranches).sort(),
+        categories: Array.from(combinedCats).sort().slice(0, 60),
+      };
+
       dwrVaultCache = {
         mtimeMs,
         summary: publicSummary,
@@ -2598,6 +2777,12 @@ async function startServer() {
         facets,
         lastRateByItcode,
         stockInByItcode,
+        formByAcno,
+        debitByAcno,
+        combinedCustomers,
+        combinedCustomerSearch,
+        combinedFacets,
+        uniqueAcnoCount: uniqueAcnoSet.size,
       };
       return dwrVaultCache;
     } catch (err: any) {
@@ -2742,6 +2927,146 @@ async function startServer() {
     } catch (err: any) {
       console.error('Error serving /api/dwr-vault/table:', err?.message || err);
       res.status(500).json({ error: 'Could not query DWR vault table.' });
+    }
+  });
+
+  app.get('/api/dwr-vault/customers', async (req: Request, res: Response) => {
+    try {
+      const vault = await getDwrVault();
+      if (!vault) {
+        res.status(404).json({ error: 'DWR full dump vault file not found on server.' });
+        return;
+      }
+
+      const q = String(req.query.q || '').trim().toLowerCase();
+      const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+      const source = String(req.query.source || 'all').trim().toUpperCase();
+      const year = String(req.query.year || 'all').trim();
+      const branch = String(req.query.branch || 'all').trim();
+      const status = String(req.query.status || 'all').trim().toUpperCase();
+      const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+      const limit = Math.min(200, Math.max(10, Math.floor(Number(req.query.limit) || 50)));
+
+      const all = vault.combinedCustomers;
+      const idx = vault.combinedCustomerSearch;
+
+      let matched: CombinedVaultCustomer[];
+      if (
+        tokens.length === 0 &&
+        (source === 'ALL' || !source) &&
+        (year === 'all' || !year) &&
+        (branch === 'all' || !branch) &&
+        (status === 'ALL' || !status)
+      ) {
+        matched = all;
+      } else {
+        matched = [];
+        for (let i = 0; i < all.length; i++) {
+          const r = all[i];
+          if (source && source !== 'ALL' && r.source !== source) continue;
+          if (year && year !== 'all' && !r.date1.startsWith(year)) continue;
+          if (branch && branch !== 'all' && String(r.brCode) !== branch) continue;
+          if (status && status !== 'ALL') {
+            const debSt = (r.debitStatus || '').toUpperCase();
+            const lpSt = (r.lp || '').toUpperCase();
+            if (status === 'PAID' && debSt !== 'PAID' && lpSt !== 'CLOSED') continue;
+            if (status === 'UNPAID' && debSt !== 'UNPAID' && !(r.debitUnpaidCount && r.debitUnpaidCount > 0)) continue;
+            if (status === 'CLOSED' && lpSt !== 'CLOSED') continue;
+            if (status === 'OPEN' && (debSt === 'PAID' || lpSt === 'CLOSED')) continue;
+          }
+          if (tokens.length > 0) {
+            const hay = idx[i] || '';
+            let ok = true;
+            for (const tok of tokens) {
+              if (!hay.includes(tok)) {
+                ok = false;
+                break;
+              }
+            }
+            if (!ok) continue;
+          }
+          matched.push(r);
+        }
+      }
+
+      const filteredRows = matched.length;
+      const totalPages = Math.max(1, Math.ceil(filteredRows / limit));
+      const safePage = Math.min(page, totalPages);
+      const start = (safePage - 1) * limit;
+
+      res.json({
+        totalRows: all.length,
+        totalFormRows: getOwnDwrTable(vault, 'FORM').length,
+        totalFormNewRows: getOwnDwrTable(vault, 'FORM_NEW').length,
+        totalDebitAccounts: getOwnDwrTable(vault, 'DEBIT').length,
+        uniqueAcnoCount: vault.uniqueAcnoCount,
+        filteredRows,
+        page: safePage,
+        limit,
+        totalPages,
+        rows: matched.slice(start, start + limit),
+        facets: vault.combinedFacets,
+      });
+    } catch (err: any) {
+      console.error('Error serving /api/dwr-vault/customers:', err?.message || err);
+      res.status(500).json({ error: 'Could not query combined DWR customers.' });
+    }
+  });
+
+  app.post('/api/dwr-vault/enrich-slips', async (req: Request, res: Response) => {
+    try {
+      const vault = await getDwrVault();
+      if (!vault) {
+        res.status(404).json({ error: 'DWR full dump vault file not found on server.' });
+        return;
+      }
+      const rawAcnos = Array.isArray(req.body?.acnos) ? req.body.acnos : [];
+      const acnos = rawAcnos
+        .slice(0, 500)
+        .map((a: unknown) => String(a || '').trim())
+        .filter(Boolean);
+
+      const records: Record<string, {
+        acno: string;
+        cname: string;
+        cfname: string;
+        cmobile: string;
+        cnewnic: string;
+        cresadd: string;
+        sector: string;
+        total: number;
+        advance: number;
+        monthly: number;
+        item: string;
+        date1: string;
+        brCode: number;
+      }> = {};
+
+      for (const acno of acnos) {
+        const key = acno.toUpperCase();
+        const f = vault.formByAcno.get(key);
+        if (!f) continue;
+        records[key] = {
+          acno: String(f.ACNO || acno).trim(),
+          cname: String(f.CNAME || '').trim(),
+          cfname: String(f.CFNAME || '').trim(),
+          cmobile: String(f.CMOBILE || '').trim(),
+          cnewnic: String(f.CNEWNIC || '').trim(),
+          cresadd: String(f.CRESADD || '').trim(),
+          sector: String(f.SECTOR || '').trim(),
+          total: Math.max(0, Number(f.TOTAL || 0)),
+          advance: Math.max(0, Number(f.ADVANCE || 0)),
+          monthly: Math.max(0, Number(f.MONTHLY || 0)),
+          item: String(f.MIX_ITEM || f.CREMARKS || f.MODEL || f.CATNAME || '').trim(),
+          date1: String(f.DATE1 || '').slice(0, 10),
+          brCode: Number(f.BR_CODE || 1),
+        };
+      }
+
+      res.json({ records, matchedCount: Object.keys(records).length });
+    } catch (err: any) {
+      console.error('Error serving /api/dwr-vault/enrich-slips:', err?.message || err);
+      res.status(500).json({ error: 'Could not enrich slip accounts from vault.' });
     }
   });
 

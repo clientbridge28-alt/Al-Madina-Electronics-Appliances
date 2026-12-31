@@ -181,7 +181,7 @@ import {
   type OracleMigrationSnapshot,
   type ParsedOracleDump,
 } from './oracleDumpMigration';
-import { fetchDwrVaultBootstrap } from './dwrFullDumpSummary';
+import { fetchDwrVaultBootstrap, enrichSlipAcNosFromVault } from './dwrFullDumpSummary';
 
 const LEGACY_DEMO_DB_KEY = 'electro_erp_demo_db_v2';
 const LEGACY_DEMO_MODE_KEY = 'electro_erp_demo_mode_v1';
@@ -4977,7 +4977,7 @@ export function ingestOracleDumpMigration(
     const financed = roundMoney(Math.max(0, cashPrice - downPayment));
     const tenure = Math.max(1, Math.min(60, Math.round(form.noOfMonth || 1)));
     const monthlyInstallment = roundMoney(financed / tenure);
-    const safePhone = (form.cmobile || '0300-0000000').slice(0, 40);
+    const safePhone = (form.cmobile || '').trim().slice(0, 40);
 
     if (!db.customers.some(c => c.id === custId)) {
       const cust: Customer & { orgId?: string; createdByUid?: string; updatedAt?: string } = {
@@ -4994,7 +4994,7 @@ export function ingestOracleDumpMigration(
         subArea: (form.sector || '').slice(0, 120),
         openingBalance: 0,
         currentBalance: financed,
-        creditLimit: Math.max(500000, cashPrice),
+        creditLimit: cashPrice,
         customerType: 'Installment',
         createdAt: startDate,
         notes: `DWR Form ${form.acno}${form.oldAcc ? ` (Old A/C: ${form.oldAcc})` : ''} | Ref: ${form.refName || 'N/A'}`.slice(0, 500),
@@ -5182,13 +5182,13 @@ export function ingestOracleDumpMigration(
         orgId: ORG_ID,
         createdByUid: uid,
         name: primary.cname.slice(0, 160),
-        phone: '0300-0000000',
+        phone: '',
         cnic: '',
         address: (primary.address || 'Migrated from DWR').slice(0, 300),
         city: db.settings.city || 'Karachi',
         openingBalance: totalSlipAmount,
         currentBalance: 0,
-        creditLimit: Math.max(100000, totalSlipAmount),
+        creditLimit: totalSlipAmount,
         customerType: 'Installment',
         createdAt: createdDate,
         notes: `DWR A/C ${acno} | Collector: ${primary.refRcv || 'N/A'} | ${primary.remarks || ''}`.slice(0, 500),
@@ -7532,7 +7532,7 @@ export async function hydrateDwrVaultIntoErpDatabase(): Promise<boolean> {
         db.employees.push({
           id: empId,
           name: op.uname,
-          phone: '0300-0000000',
+          phone: '',
           cnic: '',
           designation: op.category && op.category !== 'Operator' ? op.category : `Showroom Operator (${op.brName})`,
           department: op.brName || `Branch ${op.brCode}`,
@@ -7592,7 +7592,7 @@ export async function hydrateDwrVaultIntoErpDatabase(): Promise<boolean> {
       const cname = String(f.CNAME || '').trim();
       if (!acno || !cname) continue;
       const upperAcno = acno.toUpperCase();
-      const phone = String(f.CMOBILE || '0300-0000000').trim();
+      const phone = String(f.CMOBILE || '').trim();
       const cnic = String(f.CNEWNIC || '').trim();
       const addr = String(f.CRESADD || '').trim();
       const custId = sanitizeDocId(`CUST-DWR-FORM-${acno}`);
@@ -7677,6 +7677,83 @@ export async function hydrateDwrVaultIntoErpDatabase(): Promise<boolean> {
           updatedAt: String(f.CURR_DT || startDate),
         });
         existingInstAcno.add(upperAcno);
+        changed = true;
+      }
+    }
+
+    // 4B. Self-heal any legacy placeholder phones/creditLimits on migrated customers, employees & installments
+    const slipCustomersNeedingEnrich = db.customers.filter(c =>
+      c.id.startsWith('CUST-DWR-SLIP-') && (
+        !c.phone ||
+        c.phone === '0300-0000000' ||
+        c.creditLimit === 100000 ||
+        !c.cnic
+      )
+    );
+    if (slipCustomersNeedingEnrich.length > 0) {
+      const acnos = slipCustomersNeedingEnrich.map(c => c.id.replace(/^CUST-DWR-SLIP-/, ''));
+      const enriched = await enrichSlipAcNosFromVault(acnos);
+      if (enriched) {
+        for (const c of slipCustomersNeedingEnrich) {
+          const acnoKey = c.id.replace(/^CUST-DWR-SLIP-/, '').toUpperCase();
+          const f = enriched[acnoKey];
+          if (f) {
+            if (!c.phone || c.phone === '0300-0000000') {
+              c.phone = f.cmobile || '';
+              changed = true;
+            }
+            if (c.creditLimit === 100000 && f.total > 0) {
+              c.creditLimit = f.total;
+              changed = true;
+            } else if (c.creditLimit === 100000 && f.total === 0) {
+              c.creditLimit = 0;
+              changed = true;
+            }
+            if (!c.cnic && f.cnewnic) {
+              c.cnic = f.cnewnic;
+              changed = true;
+            }
+            if (!c.fatherName && f.cfname) {
+              c.fatherName = f.cfname;
+              changed = true;
+            }
+            if ((!c.address || c.address === 'Migrated from DWR') && f.cresadd) {
+              c.address = f.cresadd;
+              changed = true;
+            }
+            if (!c.locationSector && f.sector) {
+              c.locationSector = f.sector;
+              changed = true;
+            }
+          } else {
+            if (c.phone === '0300-0000000') {
+              c.phone = '';
+              changed = true;
+            }
+            if (c.creditLimit === 100000) {
+              c.creditLimit = 0;
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    for (const c of db.customers) {
+      if (c.id.startsWith('CUST-DWR-') && c.phone === '0300-0000000') {
+        c.phone = '';
+        changed = true;
+      }
+    }
+    for (const inst of db.installments) {
+      if (inst.id.startsWith('INST-DWR-') && inst.customerPhone === '0300-0000000') {
+        inst.customerPhone = '';
+        changed = true;
+      }
+    }
+    for (const emp of db.employees) {
+      if (emp.id.startsWith('EMP-DWR-') && emp.phone === '0300-0000000') {
+        emp.phone = '';
         changed = true;
       }
     }

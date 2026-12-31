@@ -16,9 +16,12 @@ import {
   processCustomerExcelBuffer 
 } from '../../services/excelService';
 import { ExcelImportModal } from '../common/ExcelImportModal';
+import { VaultCustomersArchivePanel } from '../common/VaultCustomersArchivePanel';
+import { DWR_FULL_DUMP_STATIC_SUMMARY } from '../../services/dwrFullDumpSummary';
 
 export const CustomersView: React.FC = () => {
   const [customers, setCustomers] = useState<Customer[]>(getCustomers());
+  const [viewMode, setViewMode] = useState<'archive' | 'active'>('archive');
   const [, setDbTick] = useState(0);
 
   useEffect(() => {
@@ -60,7 +63,7 @@ export const CustomersView: React.FC = () => {
   const [locationSector, setLocationSector] = useState('');
   const [subArea, setSubArea] = useState('');
   const [city, setCity] = useState('Lahore');
-  const [creditLimit, setCreditLimit] = useState(200000);
+  const [creditLimit, setCreditLimit] = useState(0);
   const [customerType, setCustomerType] = useState<'Retail' | 'Wholesale' | 'Installment' | 'Credit'>('Retail');
 
   const filteredCustomers = useMemo(() => {
@@ -93,8 +96,8 @@ export const CustomersView: React.FC = () => {
     setAddress('');
     setLocationSector('');
     setSubArea('');
-    setCity(settings.city || 'Lahore');
-    setCreditLimit(200000);
+    setCity(settings.city || 'Karachi');
+    setCreditLimit(0);
     setCustomerType('Retail');
     setShowAddModal(true);
   };
@@ -109,8 +112,8 @@ export const CustomersView: React.FC = () => {
     setAddress(cust.address || '');
     setLocationSector(cust.locationSector || '');
     setSubArea(cust.subArea || '');
-    setCity(cust.city || settings.city || 'Lahore');
-    setCreditLimit(Number(cust.creditLimit ?? 200000));
+    setCity(cust.city || settings.city || 'Karachi');
+    setCreditLimit(Number(cust.creditLimit ?? 0));
     setCustomerType(cust.customerType || 'Retail');
     setShowAddModal(true);
   };
@@ -119,7 +122,7 @@ export const CustomersView: React.FC = () => {
     e.preventDefault();
     const suffix = Date.now().toString().slice(-4);
     const resolvedName = name.trim() || fatherName.trim() || phone.trim() || `Walk-in Customer ${suffix}`;
-    const resolvedPhone = phone.trim() || whatsapp.trim() || '0300-0000000';
+    const resolvedPhone = phone.trim() || whatsapp.trim();
 
     const savedCust: Customer = {
       ...(editingCustomer || {}),
@@ -128,9 +131,9 @@ export const CustomersView: React.FC = () => {
       fatherName: fatherName.trim(),
       phone: resolvedPhone,
       whatsapp: whatsapp.trim() || resolvedPhone,
-      cnic: cnic.trim() || '35202-0000000-0',
+      cnic: cnic.trim(),
       address: address.trim(),
-      city: city.trim() || 'Lahore',
+      city: city.trim() || settings.city || 'Karachi',
       locationSector: locationSector.trim(),
       subArea: subArea.trim(),
       openingBalance: editingCustomer ? editingCustomer.openingBalance : 0,
@@ -250,28 +253,70 @@ export const CustomersView: React.FC = () => {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Customers</span>
-          <p className="text-2xl font-black text-slate-900 font-mono mt-1">{customers.length}</p>
-          <p className="text-xs text-slate-400 mt-0.5">Retail, Credit & Installment accounts</p>
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Full Backup Accounts</span>
+          <p className="text-2xl font-black text-blue-700 font-mono mt-1">
+            {(
+              DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM +
+              DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM_NEW
+            ).toLocaleString()}
+          </p>
+          <p className="text-xs text-slate-400 mt-0.5">
+            {DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM.toLocaleString()} FORM + {DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM_NEW.toLocaleString()} FORM_NEW
+          </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Outstanding Due</span>
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">DEBIT Ledger Accounts</span>
+          <p className="text-2xl font-black text-emerald-700 font-mono mt-1">
+            {DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.DEBIT.toLocaleString()}
+          </p>
+          <p className="text-xs text-slate-400 mt-0.5">Joined by A/C # (225,568 lines)</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Showroom ERP</span>
+          <p className="text-2xl font-black text-slate-900 font-mono mt-1">{customers.length}</p>
+          <p className="text-xs text-slate-400 mt-0.5">Editable Khata &amp; live profiles</p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active ERP Balance Due</span>
           <p className="text-2xl font-black text-slate-900 font-mono mt-1">
             ₨ {totalReceivables.toLocaleString()}
           </p>
-          <p className="text-xs text-slate-400 mt-0.5">Receivable balances across showroom</p>
+          <p className="text-xs text-slate-400 mt-0.5">{installments.length} live installment plans</p>
         </div>
+      </div>
 
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Installment Accounts</span>
-          <p className="text-2xl font-black text-blue-700 font-mono mt-1">
-            {installments.length}
-          </p>
-          <p className="text-xs text-blue-600 mt-0.5 font-medium">Financed customer portfolios</p>
-        </div>
+      {/* View Mode Switcher */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={() => setViewMode('archive')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border transition ${
+            viewMode === 'archive'
+              ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          All Backup Accounts (
+          {(
+            DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM +
+            DWR_FULL_DUMP_STATIC_SUMMARY.tableCounts.FORM_NEW
+          ).toLocaleString()}
+          )
+        </button>
+        <button
+          onClick={() => setViewMode('active')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border transition ${
+            viewMode === 'active'
+              ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          Active Showroom ERP ({customers.length})
+        </button>
       </div>
 
       {notice && (
@@ -286,6 +331,10 @@ export const CustomersView: React.FC = () => {
         </div>
       )}
 
+      {viewMode === 'archive' ? (
+        <VaultCustomersArchivePanel mode="customers" />
+      ) : (
+        <>
       {/* Filter & Search */}
       <div className="rounded-2xl bg-white p-4 border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-semibold text-slate-600">
@@ -339,10 +388,10 @@ export const CustomersView: React.FC = () => {
                     {c.fatherName && <p className="text-[10px] text-slate-400">S/O {c.fatherName}</p>}
                   </td>
                   <td className="py-3.5 px-4 font-mono text-slate-600">
-                    <p>{c.phone}</p>
-                    {c.whatsapp && <p className="text-[10px] text-emerald-600">WA: {c.whatsapp}</p>}
+                    <p>{c.phone || '—'}</p>
+                    {c.whatsapp && c.whatsapp !== c.phone && <p className="text-[10px] text-emerald-600">WA: {c.whatsapp}</p>}
                   </td>
-                  <td className="py-3.5 px-4 font-mono text-slate-600">{c.cnic}</td>
+                  <td className="py-3.5 px-4 font-mono text-slate-600">{c.cnic || '—'}</td>
                   <td className="py-3.5 px-4 text-slate-500 truncate max-w-xs">
                     {c.address}, {c.city}
                     {(c.locationSector || c.subArea) && (
@@ -406,6 +455,8 @@ export const CustomersView: React.FC = () => {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Add Customer Modal */}
       {showAddModal && (
@@ -581,7 +632,7 @@ export const CustomersView: React.FC = () => {
                 <div>
                   <h3 className="text-base font-bold text-slate-900">{selectedCustomer.name}</h3>
                   <p className="text-xs text-slate-500">
-                    ID: {selectedCustomer.id} • CNIC: {selectedCustomer.cnic} • Type: {selectedCustomer.customerType}
+                    ID: {selectedCustomer.id} • CNIC: {selectedCustomer.cnic || '—'} • Type: {selectedCustomer.customerType}
                   </p>
                 </div>
               </div>
@@ -620,7 +671,7 @@ export const CustomersView: React.FC = () => {
                 <div className="grid grid-cols-2 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
                   <div>
                     <span className="text-[10px] font-bold text-slate-400 uppercase">Phone & WhatsApp</span>
-                    <p className="font-semibold text-slate-900 text-sm mt-0.5">{selectedCustomer.phone}</p>
+                    <p className="font-semibold text-slate-900 text-sm mt-0.5">{selectedCustomer.phone || '—'}</p>
                   </div>
                   <div>
                     <span className="text-[10px] font-bold text-slate-400 uppercase">Current Ledger Balance</span>
@@ -752,7 +803,7 @@ export const CustomersView: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Phone:</span>
-                <span className="font-mono text-slate-700">{wasooliCustomer.phone}</span>
+                <span className="font-mono text-slate-700">{wasooliCustomer.phone || '—'}</span>
               </div>
               <div className="flex justify-between pt-1 border-t border-slate-200">
                 <span className="font-semibold text-slate-700">Current Khata Balance Due:</span>

@@ -142,6 +142,86 @@ export interface DwrVaultBootstrapPayload {
   }>;
 }
 
+export interface DwrVaultCustomerRow {
+  source: 'FORM' | 'FORM_NEW';
+  acno: string;
+  cname: string;
+  cfname: string;
+  cmobile: string;
+  cnewnic: string;
+  cresadd: string;
+  sector: string;
+  typeForm: string;
+  item: string;
+  brand: string;
+  catname: string;
+  model: string;
+  engno: string;
+  chno: string;
+  regno: string;
+  date1: string;
+  duedate: string;
+  brCode: number;
+  total: number;
+  advance: number;
+  monthly: number;
+  noOfMonth: number;
+  balance: number;
+  lp: string;
+  userName: string;
+  refName: string;
+  oldAcc: string;
+  commitment: string;
+  g1Name: string;
+  g1Fname: string;
+  g1Phone: string;
+  g1Cnic: string;
+  g1Address: string;
+  g2Name: string;
+  g2Phone: string;
+  g2Cnic: string;
+  debitStatus?: string;
+  debitTotalMonths?: number;
+  debitPaidCount?: number;
+  debitUnpaidCount?: number;
+  debitLatestBalance?: number;
+  debitLastDueDate?: string;
+}
+
+export interface DwrVaultCustomersPage {
+  totalRows: number;
+  totalFormRows: number;
+  totalFormNewRows: number;
+  totalDebitAccounts: number;
+  uniqueAcnoCount: number;
+  filteredRows: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  rows: DwrVaultCustomerRow[];
+  facets: {
+    years: string[];
+    branches: string[];
+    categories: string[];
+  };
+}
+
+export interface DwrVaultSlipEnrichment {
+  acno: string;
+  cname: string;
+  cfname: string;
+  cmobile: string;
+  cnewnic: string;
+  cresadd: string;
+  sector: string;
+  total: number;
+  advance: number;
+  monthly: number;
+  item: string;
+  date1: string;
+  brCode: number;
+}
+
 export const DWR_FULL_DUMP_STATIC_SUMMARY: DwrVaultSummary = {
   "sourceFile": "wr_backup_final_02122026.dmp",
   "uploadedAsset": "Paste_December_25__2026_-_6_31PM_5a6cc5c7",
@@ -771,6 +851,50 @@ export async function fetchDwrVaultBootstrap(): Promise<DwrVaultBootstrapPayload
     const res = await fetch('/api/dwr-vault/bootstrap-erp');
     if (!res.ok) return null;
     return (await res.json()) as DwrVaultBootstrapPayload;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchDwrVaultCustomers(params: {
+  q?: string;
+  source?: 'all' | 'FORM' | 'FORM_NEW';
+  year?: string;
+  branch?: string;
+  status?: string;
+  page?: number;
+  limit?: number;
+}): Promise<DwrVaultCustomersPage | null> {
+  try {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set('q', params.q);
+    if (params.source && params.source !== 'all') sp.set('source', params.source);
+    if (params.year && params.year !== 'all') sp.set('year', params.year);
+    if (params.branch && params.branch !== 'all') sp.set('branch', params.branch);
+    if (params.status && params.status !== 'all') sp.set('status', params.status);
+    if (params.page) sp.set('page', String(params.page));
+    if (params.limit) sp.set('limit', String(params.limit));
+    const res = await fetch(`/api/dwr-vault/customers?${sp.toString()}`);
+    if (!res.ok) return null;
+    return (await res.json()) as DwrVaultCustomersPage;
+  } catch {
+    return null;
+  }
+}
+
+export async function enrichSlipAcNosFromVault(
+  acnos: string[]
+): Promise<Record<string, DwrVaultSlipEnrichment> | null> {
+  if (!acnos.length) return {};
+  try {
+    const res = await fetch('/api/dwr-vault/enrich-slips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ acnos }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data?.records as Record<string, DwrVaultSlipEnrichment>) || {};
   } catch {
     return null;
   }
