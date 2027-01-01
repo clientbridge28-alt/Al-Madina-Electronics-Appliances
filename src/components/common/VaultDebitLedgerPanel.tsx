@@ -5,6 +5,7 @@ import {
 import {
   DwrVaultTablePage,
   fetchDwrVaultTable,
+  exportVaultDebitCsv,
   getDwrVaultExportUrl,
 } from '../../services/dwrFullDumpSummary';
 
@@ -39,7 +40,7 @@ export const VaultDebitLedgerPanel: React.FC = () => {
       limit: 50,
     });
     if (!res) {
-      setError('Could not load DEBIT ledgers from server.');
+      setError('Could not load DEBIT ledgers. Please check your connection and tap Refresh.');
     } else {
       setData(res);
     }
@@ -53,11 +54,26 @@ export const VaultDebitLedgerPanel: React.FC = () => {
   const rows = data?.rows || [];
   const years = data?.facets?.years || [];
   const branches = data?.facets?.branches || [];
-  const exportUrl = getDwrVaultExportUrl('DEBIT', {
-    q: debouncedQuery || undefined,
-    year: yearFilter,
-    branch: branchFilter,
-  });
+  const [exporting, setExporting] = useState(false);
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      const ok = await exportVaultDebitCsv({
+        q: debouncedQuery || undefined,
+        year: yearFilter,
+        branch: branchFilter,
+      });
+      if (!ok) {
+        window.location.href = getDwrVaultExportUrl('DEBIT', {
+          q: debouncedQuery || undefined,
+          year: yearFilter,
+          branch: branchFilter,
+        });
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -84,13 +100,15 @@ export const VaultDebitLedgerPanel: React.FC = () => {
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
-          <a
-            href={exportUrl}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-2 text-xs font-bold text-white transition"
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-3 py-2 text-xs font-bold text-white transition"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Export CSV (DEBIT)</span>
-          </a>
+            <span>{exporting ? 'Exporting...' : 'Export CSV (DEBIT)'}</span>
+          </button>
         </div>
       </div>
 

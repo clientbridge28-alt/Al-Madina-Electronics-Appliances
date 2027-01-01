@@ -2675,6 +2675,15 @@ async function startServer() {
         }
         const total = Math.max(0, Number(r.TOTAL || 0));
         const advance = Math.max(0, Number(r.ADVANCE || 0));
+        const cname = String(r.CNAME || '').trim();
+        const cfname = String(r.CFNAME || '').trim();
+        const cmobile = String(r.CMOBILE || '').trim();
+        const cnewnic = String(r.CNEWNIC || '').trim();
+        const cresadd = String(r.CRESADD || '').trim();
+        const sector = String(r.SECTOR || '').trim();
+        const item = String(r.MIX_ITEM || r.CREMARKS || r.MODEL || r.CATNAME || '').trim();
+        if (!acno && !cname && !cmobile && !item && total === 0) return;
+
         const rawBal = r.BALANCE !== undefined && r.BALANCE !== null ? Number(r.BALANCE) : NaN;
         const deb = acnoKey ? debitByAcno.get(acnoKey) : undefined;
         const debBal = deb && deb.LATEST_BALANCE !== undefined && deb.LATEST_BALANCE !== null ? Number(deb.LATEST_BALANCE) : NaN;
@@ -2686,13 +2695,6 @@ async function startServer() {
         const date1 = String(r.DATE1 || '').slice(0, 10);
         const brCode = Number(r.BR_CODE || 1);
         const catname = String(r.CATNAME || r.TYPE_FORM || '').trim();
-        const item = String(r.MIX_ITEM || r.CREMARKS || r.MODEL || r.CATNAME || '').trim();
-        const cname = String(r.CNAME || '').trim();
-        const cfname = String(r.CFNAME || '').trim();
-        const cmobile = String(r.CMOBILE || '').trim();
-        const cnewnic = String(r.CNEWNIC || '').trim();
-        const cresadd = String(r.CRESADD || '').trim();
-        const sector = String(r.SECTOR || '').trim();
 
         if (date1.length >= 4 && /^\d{4}/.test(date1) && date1.slice(0, 4) <= '2026') {
           combinedYears.add(date1.slice(0, 4));

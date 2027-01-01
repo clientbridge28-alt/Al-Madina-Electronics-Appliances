@@ -6,6 +6,7 @@ import {
   DwrVaultCustomerRow,
   DwrVaultCustomersPage,
   fetchDwrVaultCustomers,
+  exportVaultCustomersCsv,
   getDwrVaultExportUrl,
 } from '../../services/dwrFullDumpSummary';
 import { VaultArchiveDetailModal } from './VaultArchiveDetailModal';
@@ -49,7 +50,7 @@ export const VaultCustomersArchivePanel: React.FC<VaultCustomersArchivePanelProp
       limit: 50,
     });
     if (!res) {
-      setError('Could not load backup accounts from server. Please refresh.');
+      setError('Could not load backup accounts. Please check your connection and tap Refresh.');
     } else {
       setData(res);
     }
@@ -65,11 +66,28 @@ export const VaultCustomersArchivePanel: React.FC<VaultCustomersArchivePanelProp
   const rows = data?.rows || [];
 
   const exportTable = sourceFilter === 'FORM_NEW' ? 'FORM_NEW' : 'FORM';
-  const exportUrl = getDwrVaultExportUrl(exportTable, {
-    q: debouncedQuery || undefined,
-    year: yearFilter,
-    branch: branchFilter,
-  });
+  const [exporting, setExporting] = useState(false);
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      const ok = await exportVaultCustomersCsv({
+        q: debouncedQuery || undefined,
+        source: sourceFilter,
+        year: yearFilter,
+        branch: branchFilter,
+        status: statusFilter,
+      });
+      if (!ok) {
+        window.location.href = getDwrVaultExportUrl(exportTable, {
+          q: debouncedQuery || undefined,
+          year: yearFilter,
+          branch: branchFilter,
+        });
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -116,14 +134,16 @@ export const VaultCustomersArchivePanel: React.FC<VaultCustomersArchivePanelProp
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
-          <a
-            href={exportUrl}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-2 text-xs font-bold text-white transition"
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-3 py-2 text-xs font-bold text-white transition"
             title="Download filtered rows as CSV"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Export CSV ({exportTable})</span>
-          </a>
+            <span>{exporting ? 'Exporting...' : `Export CSV (${exportTable})`}</span>
+          </button>
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Provide an isolated in-memory localStorage shim for Vitest Node execution
 const memoryStorage = new Map<string, string>();
@@ -3964,7 +3964,13 @@ INSERT INTO "JV" ("VOUCHER_NO","V_DATE","AMOUNT","NARRATION","USER_NAME") VALUES
       },
       { deductStock: true }
     );
-    receiveInstallmentPayment(instAcc.id, 15000, 'Cash', '1st Qist collected');
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
+      receiveInstallmentPayment(instAcc.id, 15000, 'Cash', '1st Qist collected');
+    } finally {
+      vi.useRealTimers();
+    }
 
     // Verify December digest aggregates everything cleanly & excludes November sales/purchases
     const decDigest = getMonthlyDashboardDigest('2026-12');

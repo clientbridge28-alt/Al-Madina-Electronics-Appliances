@@ -810,15 +810,276 @@ export const DWR_FULL_DUMP_STATIC_SUMMARY: DwrVaultSummary = {
   ]
 };
 
-export async function fetchDwrVaultSummary(): Promise<DwrVaultSummary | null> {
-  try {
-    const res = await fetch('/api/dwr-vault/summary');
-    if (!res.ok) return null;
-    const data = await res.json();
-    return (data?.summary as DwrVaultSummary) || null;
-  } catch {
-    return null;
+type CustomerTuple = (string | number)[];
+type DebitTuple = (string | number)[];
+
+interface StaticCustomersCache {
+  totalFormRows: number;
+  totalFormNewRows: number;
+  totalDebitAccounts: number;
+  uniqueAcnoCount: number;
+  rows: DwrVaultCustomerRow[];
+  searchIndex: string[];
+  formByAcno: Map<string, DwrVaultCustomerRow>;
+  facets: { years: string[]; branches: string[]; categories: string[] };
+}
+
+interface StaticDebitCache {
+  totalRows: number;
+  rows: Array<Record<string, any>>;
+  searchIndex: string[];
+  facets: { years: string[]; branches: string[]; categories: string[] };
+}
+
+let vaultApiMode: 'unknown' | 'server' | 'static' = 'unknown';
+let staticCustomersPromise: Promise<StaticCustomersCache | null> | null = null;
+let staticDebitPromise: Promise<StaticDebitCache | null> | null = null;
+
+function getStaticVaultUrl(filename: string): string {
+  const base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
+  const normalized = base.endsWith('/') ? base : `${base}/`;
+  return `${normalized}dwr-vault/${filename}`;
+}
+
+function isJsonResponse(res: Response): boolean {
+  if (!res.ok) return false;
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('application/json');
+}
+
+function tupleToCustomerRow(t: CustomerTuple): DwrVaultCustomerRow {
+  const s = (idx: number) => (t[idx] !== undefined && t[idx] !== null ? String(t[idx]) : '');
+  const n = (idx: number) => (t[idx] !== undefined && t[idx] !== null ? Number(t[idx]) : 0);
+  const debitStatus = s(37);
+  return {
+    source: n(0) === 1 ? 'FORM_NEW' : 'FORM',
+    acno: s(1),
+    cname: s(2),
+    cfname: s(3),
+    cmobile: s(4),
+    cnewnic: s(5),
+    cresadd: s(6),
+    sector: s(7),
+    typeForm: s(8),
+    item: s(9),
+    brand: s(10),
+    catname: s(11),
+    model: s(12),
+    engno: s(13),
+    chno: s(14),
+    regno: s(15),
+    date1: s(16),
+    duedate: s(17),
+    brCode: n(18) || 1,
+    total: n(19),
+    advance: n(20),
+    monthly: n(21),
+    noOfMonth: n(22),
+    balance: n(23),
+    lp: s(24),
+    userName: s(25),
+    refName: s(26),
+    oldAcc: s(27),
+    commitment: s(28),
+    g1Name: s(29),
+    g1Fname: s(30),
+    g1Phone: s(31),
+    g1Cnic: s(32),
+    g1Address: s(33),
+    g2Name: s(34),
+    g2Phone: s(35),
+    g2Cnic: s(36),
+    debitStatus: debitStatus || undefined,
+    debitTotalMonths: debitStatus ? n(38) : undefined,
+    debitPaidCount: debitStatus ? n(39) : undefined,
+    debitUnpaidCount: debitStatus ? n(40) : undefined,
+    debitLatestBalance: debitStatus ? n(41) : undefined,
+    debitLastDueDate: debitStatus ? (s(42) || undefined) : undefined,
+  };
+}
+
+async function loadStaticCustomers(): Promise<StaticCustomersCache | null> {
+  if (!staticCustomersPromise) {
+    staticCustomersPromise = (async () => {
+      try {
+        const res = await fetch(getStaticVaultUrl('customers.json'));
+        if (!isJsonResponse(res)) return null;
+        const json = await res.json();
+        const tuples: CustomerTuple[] = Array.isArray(json?.rows) ? json.rows : [];
+        const rows: DwrVaultCustomerRow[] = new Array(tuples.length);
+        const searchIndex: string[] = new Array(tuples.length);
+        const formByAcno = new Map<string, DwrVaultCustomerRow>();
+        const yrSet = new Set<string>();
+        const brSet = new Set<string>();
+        const catSet = new Set<string>();
+
+        for (let i = 0; i < tuples.length; i++) {
+          const r = tupleToCustomerRow(tuples[i]);
+          rows[i] = r;
+          if (r.source === 'FORM' && r.acno) {
+            const key = r.acno.toUpperCase();
+            if (!formByAcno.has(key)) formByAcno.set(key, r);
+          }
+          if (r.date1.length >= 4 && /^\d{4}/.test(r.date1) && r.date1.slice(0, 4) <= '2026') {
+            yrSet.add(r.date1.slice(0, 4));
+          }
+          brSet.add(String(r.brCode || 1));
+          if (r.catname && r.catname.length <= 40) catSet.add(r.catname.toUpperCase());
+          searchIndex[i] = [
+            r.acno, r.cname, r.cfname, r.cmobile, r.cnewnic, r.cresadd, r.sector,
+            r.item, r.brand, r.model, r.engno, r.chno, r.regno, r.g1Name, r.g1Phone,
+            r.refName, r.oldAcc, r.userName, r.debitStatus,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+        }
+
+        return {
+          totalFormRows: Number(json?.totalFormRows || rows.length),
+          totalFormNewRows: Number(json?.totalFormNewRows || 0),
+          totalDebitAccounts: Number(json?.totalDebitAccounts || 0),
+          uniqueAcnoCount: Number(json?.uniqueAcnoCount || rows.length),
+          rows,
+          searchIndex,
+          formByAcno,
+          facets: {
+            years: Array.from(yrSet).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)).slice(0, 25),
+            branches: Array.from(brSet).sort(),
+            categories: Array.from(catSet).sort().slice(0, 60),
+          },
+        };
+      } catch {
+        staticCustomersPromise = null;
+        return null;
+      }
+    })();
   }
+  return staticCustomersPromise;
+}
+
+async function loadStaticDebit(): Promise<StaticDebitCache | null> {
+  if (!staticDebitPromise) {
+    staticDebitPromise = (async () => {
+      try {
+        const res = await fetch(getStaticVaultUrl('debit.json'));
+        if (!isJsonResponse(res)) return null;
+        const json = await res.json();
+        const tuples: DebitTuple[] = Array.isArray(json?.rows) ? json.rows : [];
+        const rows: Array<Record<string, any>> = new Array(tuples.length);
+        const searchIndex: string[] = new Array(tuples.length);
+        const yrSet = new Set<string>();
+        const brSet = new Set<string>();
+
+        for (let i = 0; i < tuples.length; i++) {
+          const t = tuples[i];
+          const rec = {
+            ACNO: String(t[0] || ''),
+            BR_CODE: Number(t[1] || 1),
+            MONTHLY: Number(t[2] || 0),
+            TOTAL_MONTHS: Number(t[3] || 0),
+            PAID_COUNT: Number(t[4] || 0),
+            UNPAID_COUNT: Number(t[5] || 0),
+            BLANK_COUNT: Number(t[6] || 0),
+            FIRST_DUE_DATE: String(t[7] || ''),
+            LAST_DUE_DATE: String(t[8] || ''),
+            LATEST_BALANCE: Number(t[9] || 0),
+            DATE1: String(t[10] || ''),
+            STATUS: String(t[11] || ''),
+          };
+          rows[i] = rec;
+          if (rec.DATE1.length >= 4 && /^\d{4}/.test(rec.DATE1) && rec.DATE1.slice(0, 4) <= '2026') {
+            yrSet.add(rec.DATE1.slice(0, 4));
+          }
+          brSet.add(String(rec.BR_CODE));
+          searchIndex[i] = `${rec.ACNO} ${rec.STATUS} ${rec.FIRST_DUE_DATE} ${rec.LAST_DUE_DATE}`.toLowerCase();
+        }
+
+        return {
+          totalRows: Number(json?.totalRows || rows.length),
+          rows,
+          searchIndex,
+          facets: {
+            years: Array.from(yrSet).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)).slice(0, 25),
+            branches: Array.from(brSet).sort(),
+            categories: [],
+          },
+        };
+      } catch {
+        staticDebitPromise = null;
+        return null;
+      }
+    })();
+  }
+  return staticDebitPromise;
+}
+
+function filterStaticCustomers(
+  cache: StaticCustomersCache,
+  params: { q?: string; source?: string; year?: string; branch?: string; status?: string }
+): DwrVaultCustomerRow[] {
+  const q = (params.q || '').trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const source = (params.source || 'all').trim().toUpperCase();
+  const year = (params.year || 'all').trim();
+  const branch = (params.branch || 'all').trim();
+  const status = (params.status || 'all').trim().toUpperCase();
+
+  if (
+    tokens.length === 0 &&
+    (source === 'ALL' || !source) &&
+    (year === 'all' || !year) &&
+    (branch === 'all' || !branch) &&
+    (status === 'ALL' || !status)
+  ) {
+    return cache.rows;
+  }
+
+  const out: DwrVaultCustomerRow[] = [];
+  for (let i = 0; i < cache.rows.length; i++) {
+    const r = cache.rows[i];
+    if (source && source !== 'ALL' && r.source !== source) continue;
+    if (year && year !== 'all' && !r.date1.startsWith(year)) continue;
+    if (branch && branch !== 'all' && String(r.brCode) !== branch) continue;
+    if (status && status !== 'ALL') {
+      const debSt = (r.debitStatus || '').toUpperCase();
+      const lpSt = (r.lp || '').toUpperCase();
+      if (status === 'PAID' && debSt !== 'PAID' && lpSt !== 'CLOSED') continue;
+      if (status === 'UNPAID' && debSt !== 'UNPAID' && !(r.debitUnpaidCount && r.debitUnpaidCount > 0)) continue;
+      if (status === 'CLOSED' && lpSt !== 'CLOSED') continue;
+      if (status === 'OPEN' && (debSt === 'PAID' || lpSt === 'CLOSED')) continue;
+    }
+    if (tokens.length > 0) {
+      const hay = cache.searchIndex[i] || '';
+      let ok = true;
+      for (const tok of tokens) {
+        if (!hay.includes(tok)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+    }
+    out.push(r);
+  }
+  return out;
+}
+
+export async function fetchDwrVaultSummary(): Promise<DwrVaultSummary | null> {
+  if (vaultApiMode !== 'static') {
+    try {
+      const res = await fetch('/api/dwr-vault/summary');
+      if (isJsonResponse(res)) {
+        vaultApiMode = 'server';
+        const data = await res.json();
+        return (data?.summary as DwrVaultSummary) || DWR_FULL_DUMP_STATIC_SUMMARY;
+      }
+      vaultApiMode = 'static';
+    } catch {
+      vaultApiMode = 'static';
+    }
+  }
+  return DWR_FULL_DUMP_STATIC_SUMMARY;
 }
 
 export async function fetchDwrVaultTable(params: {
@@ -830,28 +1091,133 @@ export async function fetchDwrVaultTable(params: {
   branch?: string;
   category?: string;
 }): Promise<DwrVaultTablePage | null> {
-  try {
-    const sp = new URLSearchParams();
-    if (params.q) sp.set('q', params.q);
-    if (params.page) sp.set('page', String(params.page));
-    if (params.limit) sp.set('limit', String(params.limit));
-    if (params.year && params.year !== 'all') sp.set('year', params.year);
-    if (params.branch && params.branch !== 'all') sp.set('branch', params.branch);
-    if (params.category && params.category !== 'all') sp.set('category', params.category);
-    const res = await fetch(`/api/dwr-vault/table/${encodeURIComponent(params.table)}?${sp.toString()}`);
-    if (!res.ok) return null;
-    return (await res.json()) as DwrVaultTablePage;
-  } catch {
-    return null;
+  if (vaultApiMode !== 'static') {
+    try {
+      const sp = new URLSearchParams();
+      if (params.q) sp.set('q', params.q);
+      if (params.page) sp.set('page', String(params.page));
+      if (params.limit) sp.set('limit', String(params.limit));
+      if (params.year && params.year !== 'all') sp.set('year', params.year);
+      if (params.branch && params.branch !== 'all') sp.set('branch', params.branch);
+      if (params.category && params.category !== 'all') sp.set('category', params.category);
+      const res = await fetch(`/api/dwr-vault/table/${encodeURIComponent(params.table)}?${sp.toString()}`);
+      if (isJsonResponse(res)) {
+        vaultApiMode = 'server';
+        return (await res.json()) as DwrVaultTablePage;
+      }
+      vaultApiMode = 'static';
+    } catch {
+      vaultApiMode = 'static';
+    }
   }
+
+  const page = Math.max(1, Math.floor(Number(params.page) || 1));
+  const limit = Math.min(200, Math.max(10, Math.floor(Number(params.limit) || 50)));
+
+  if (params.table === 'DEBIT') {
+    const cache = await loadStaticDebit();
+    if (!cache) return null;
+    const q = (params.q || '').trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const year = params.year && params.year !== 'all' ? params.year.trim() : '';
+    const branch = params.branch && params.branch !== 'all' ? params.branch.trim() : '';
+
+    const matched = !tokens.length && !year && !branch
+      ? cache.rows
+      : cache.rows.filter((r, i) => {
+          if (year && !String(r.DATE1 || '').startsWith(year)) return false;
+          if (branch && String(r.BR_CODE || '') !== branch) return false;
+          if (tokens.length > 0) {
+            const hay = cache.searchIndex[i] || '';
+            for (const tok of tokens) {
+              if (!hay.includes(tok)) return false;
+            }
+          }
+          return true;
+        });
+
+    const totalPages = Math.max(1, Math.ceil(matched.length / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+    return {
+      table: 'DEBIT',
+      totalRows: cache.totalRows,
+      filteredRows: matched.length,
+      page: safePage,
+      limit,
+      totalPages,
+      rows: matched.slice(start, start + limit),
+      facets: cache.facets,
+    };
+  }
+
+  if (params.table === 'FORM' || params.table === 'FORM_NEW') {
+    const cache = await loadStaticCustomers();
+    if (!cache) return null;
+    const matched = filterStaticCustomers(cache, {
+      q: params.q,
+      source: params.table,
+      year: params.year,
+      branch: params.branch,
+    });
+    const totalPages = Math.max(1, Math.ceil(matched.length / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+    const rows = matched.slice(start, start + limit).map(r => ({
+      ACNO: r.acno,
+      CNAME: r.cname,
+      CFNAME: r.cfname,
+      CMOBILE: r.cmobile,
+      CNEWNIC: r.cnewnic,
+      CRESADD: r.cresadd,
+      SECTOR: r.sector,
+      MIX_ITEM: r.item,
+      BRAND: r.brand,
+      CATNAME: r.catname,
+      MODEL: r.model,
+      ENGNO: r.engno,
+      CHNO: r.chno,
+      REGNO: r.regno,
+      DATE1: r.date1,
+      DUEDATE: r.duedate,
+      BR_CODE: r.brCode,
+      TOTAL: r.total,
+      ADVANCE: r.advance,
+      MONTHLY: r.monthly,
+      NO_OF_MONTH: r.noOfMonth,
+      BALANCE: r.balance,
+      LP: r.lp,
+      USER_NAME: r.userName,
+      G1NAME: r.g1Name,
+      G1PHRES: r.g1Phone,
+    }));
+    return {
+      table: params.table,
+      totalRows: params.table === 'FORM' ? cache.totalFormRows : cache.totalFormNewRows,
+      filteredRows: matched.length,
+      page: safePage,
+      limit,
+      totalPages,
+      rows,
+      facets: cache.facets,
+    };
+  }
+
+  return null;
 }
 
 export async function fetchDwrVaultBootstrap(): Promise<DwrVaultBootstrapPayload | null> {
+  if (vaultApiMode === 'static') return null;
   try {
     const res = await fetch('/api/dwr-vault/bootstrap-erp');
-    if (!res.ok) return null;
-    return (await res.json()) as DwrVaultBootstrapPayload;
+    if (isJsonResponse(res)) {
+      vaultApiMode = 'server';
+      return (await res.json()) as DwrVaultBootstrapPayload;
+    }
+    vaultApiMode = 'static';
+    return null;
   } catch {
+    vaultApiMode = 'static';
     return null;
   }
 }
@@ -865,39 +1231,189 @@ export async function fetchDwrVaultCustomers(params: {
   page?: number;
   limit?: number;
 }): Promise<DwrVaultCustomersPage | null> {
-  try {
-    const sp = new URLSearchParams();
-    if (params.q) sp.set('q', params.q);
-    if (params.source && params.source !== 'all') sp.set('source', params.source);
-    if (params.year && params.year !== 'all') sp.set('year', params.year);
-    if (params.branch && params.branch !== 'all') sp.set('branch', params.branch);
-    if (params.status && params.status !== 'all') sp.set('status', params.status);
-    if (params.page) sp.set('page', String(params.page));
-    if (params.limit) sp.set('limit', String(params.limit));
-    const res = await fetch(`/api/dwr-vault/customers?${sp.toString()}`);
-    if (!res.ok) return null;
-    return (await res.json()) as DwrVaultCustomersPage;
-  } catch {
-    return null;
+  if (vaultApiMode !== 'static') {
+    try {
+      const sp = new URLSearchParams();
+      if (params.q) sp.set('q', params.q);
+      if (params.source && params.source !== 'all') sp.set('source', params.source);
+      if (params.year && params.year !== 'all') sp.set('year', params.year);
+      if (params.branch && params.branch !== 'all') sp.set('branch', params.branch);
+      if (params.status && params.status !== 'all') sp.set('status', params.status);
+      if (params.page) sp.set('page', String(params.page));
+      if (params.limit) sp.set('limit', String(params.limit));
+      const res = await fetch(`/api/dwr-vault/customers?${sp.toString()}`);
+      if (isJsonResponse(res)) {
+        vaultApiMode = 'server';
+        return (await res.json()) as DwrVaultCustomersPage;
+      }
+      vaultApiMode = 'static';
+    } catch {
+      vaultApiMode = 'static';
+    }
   }
+
+  const cache = await loadStaticCustomers();
+  if (!cache) return null;
+  const page = Math.max(1, Math.floor(Number(params.page) || 1));
+  const limit = Math.min(200, Math.max(10, Math.floor(Number(params.limit) || 50)));
+  const matched = filterStaticCustomers(cache, params);
+  const totalPages = Math.max(1, Math.ceil(matched.length / limit));
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * limit;
+
+  return {
+    totalRows: cache.rows.length,
+    totalFormRows: cache.totalFormRows,
+    totalFormNewRows: cache.totalFormNewRows,
+    totalDebitAccounts: cache.totalDebitAccounts,
+    uniqueAcnoCount: cache.uniqueAcnoCount,
+    filteredRows: matched.length,
+    page: safePage,
+    limit,
+    totalPages,
+    rows: matched.slice(start, start + limit),
+    facets: cache.facets,
+  };
 }
 
 export async function enrichSlipAcNosFromVault(
   acnos: string[]
 ): Promise<Record<string, DwrVaultSlipEnrichment> | null> {
   if (!acnos.length) return {};
-  try {
-    const res = await fetch('/api/dwr-vault/enrich-slips', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ acnos }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return (data?.records as Record<string, DwrVaultSlipEnrichment>) || {};
-  } catch {
-    return null;
+  if (vaultApiMode !== 'static') {
+    try {
+      const res = await fetch('/api/dwr-vault/enrich-slips', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ acnos }),
+      });
+      if (isJsonResponse(res)) {
+        vaultApiMode = 'server';
+        const data = await res.json();
+        return (data?.records as Record<string, DwrVaultSlipEnrichment>) || {};
+      }
+      vaultApiMode = 'static';
+    } catch {
+      vaultApiMode = 'static';
+    }
   }
+
+  const cache = await loadStaticCustomers();
+  if (!cache) return null;
+  const records: Record<string, DwrVaultSlipEnrichment> = {};
+  for (const acno of acnos) {
+    const key = acno.trim().toUpperCase();
+    const f = cache.formByAcno.get(key);
+    if (!f) continue;
+    records[key] = {
+      acno: f.acno,
+      cname: f.cname,
+      cfname: f.cfname,
+      cmobile: f.cmobile,
+      cnewnic: f.cnewnic,
+      cresadd: f.cresadd,
+      sector: f.sector,
+      total: f.total,
+      advance: f.advance,
+      monthly: f.monthly,
+      item: f.item,
+      date1: f.date1,
+      brCode: f.brCode,
+    };
+  }
+  return records;
+}
+
+function escapeCsvCell(val: unknown): string {
+  const s = val === undefined || val === null ? '' : String(val);
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function triggerCsvDownload(filename: string, csvText: string): void {
+  if (typeof window === 'undefined') return;
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export async function exportVaultCustomersCsv(params: {
+  q?: string;
+  source?: 'all' | 'FORM' | 'FORM_NEW';
+  year?: string;
+  branch?: string;
+  status?: string;
+}): Promise<boolean> {
+  const cache = await loadStaticCustomers();
+  if (cache) {
+    const rows = filterStaticCustomers(cache, params);
+    const headers = [
+      'SOURCE', 'ACNO', 'DATE', 'BRANCH', 'NAME', 'FATHER_NAME', 'MOBILE', 'CNIC',
+      'SECTOR', 'ADDRESS', 'ITEM', 'BRAND', 'TOTAL', 'ADVANCE', 'MONTHLY', 'BALANCE',
+      'STATUS', 'DEBIT_PAID', 'DEBIT_UNPAID', 'G1_NAME', 'G1_PHONE', 'ENGNO', 'CHNO',
+    ];
+    const lines = [headers.join(',')];
+    for (const r of rows) {
+      lines.push(
+        [
+          r.source, r.acno, r.date1, r.brCode, r.cname, r.cfname, r.cmobile, r.cnewnic,
+          r.sector, r.cresadd, r.item, r.brand, r.total, r.advance, r.monthly, r.balance,
+          r.debitStatus || r.lp, r.debitPaidCount ?? '', r.debitUnpaidCount ?? '',
+          r.g1Name, r.g1Phone, r.engno, r.chno,
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+    const label = params.source && params.source !== 'all' ? params.source : 'ALL_ACCOUNTS';
+    triggerCsvDownload(`WR_Electronics_${label}_${rows.length}.csv`, lines.join('\n'));
+    return true;
+  }
+  return false;
+}
+
+export async function exportVaultDebitCsv(params: {
+  q?: string;
+  year?: string;
+  branch?: string;
+}): Promise<boolean> {
+  const cache = await loadStaticDebit();
+  if (cache) {
+    const q = (params.q || '').trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const year = params.year && params.year !== 'all' ? params.year.trim() : '';
+    const branch = params.branch && params.branch !== 'all' ? params.branch.trim() : '';
+    const rows = !tokens.length && !year && !branch
+      ? cache.rows
+      : cache.rows.filter((r, i) => {
+          if (year && !String(r.DATE1 || '').startsWith(year)) return false;
+          if (branch && String(r.BR_CODE || '') !== branch) return false;
+          if (tokens.length > 0) {
+            const hay = cache.searchIndex[i] || '';
+            for (const tok of tokens) {
+              if (!hay.includes(tok)) return false;
+            }
+          }
+          return true;
+        });
+    const headers = [
+      'ACNO', 'BR_CODE', 'MONTHLY', 'TOTAL_MONTHS', 'PAID_COUNT', 'UNPAID_COUNT',
+      'BLANK_COUNT', 'FIRST_DUE_DATE', 'LAST_DUE_DATE', 'LATEST_BALANCE', 'DATE1', 'STATUS',
+    ];
+    const lines = [headers.join(',')];
+    for (const r of rows) {
+      lines.push(headers.map(h => escapeCsvCell(r[h])).join(','));
+    }
+    triggerCsvDownload(`WR_Electronics_DEBIT_${rows.length}.csv`, lines.join('\n'));
+    return true;
+  }
+  return false;
 }
 
 export function getDwrVaultExportUrl(table: DwrVaultTableName, params?: {
@@ -909,8 +1425,8 @@ export function getDwrVaultExportUrl(table: DwrVaultTableName, params?: {
   const sp = new URLSearchParams();
   if (params?.q) sp.set('q', params.q);
   if (params?.year && params.year !== 'all') sp.set('year', params.year);
-  if (params?.branch && params?.branch !== 'all') sp.set('branch', params.branch);
-  if (params?.category && params?.category !== 'all') sp.set('category', params.category);
+  if (params?.branch && params.branch !== 'all') sp.set('branch', params.branch);
+  if (params?.category && params.category !== 'all') sp.set('category', params.category);
   const qs = sp.toString();
   return `/api/dwr-vault/export/${encodeURIComponent(table)}${qs ? `?${qs}` : ''}`;
 }
